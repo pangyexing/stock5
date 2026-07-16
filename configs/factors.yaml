@@ -1,0 +1,9 @@
+# Factor engine configuration
+factor_start: "2018-01-01"
+
+# acceptance gate into the accepted zoo (feeds the ML model)
+gate:
+  min_abs_rankic_10: 0.02
+  min_icir_10: 0.30
+  max_corr_vs_zoo: 0.70
+  min_coverage: 0.50        # share of universe covered on an average date

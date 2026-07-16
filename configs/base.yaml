@@ -1,0 +1,15 @@
+# Base configuration — overrides for defaults defined in stock5/config.py
+universe:
+  include_chinext: true        # requires ChiNext trading permission (100k + 2yr)
+  exclude_st: true
+  min_list_days: 60
+  min_amount_20d: 30000000     # 20-day median daily turnover >= 30M CNY
+
+costs:
+  commission_rate: 0.00025     # 万2.5, min 5 CNY, both sides
+  commission_min: 5.0
+  slippage: 0.001              # 0.10% adverse each way (scenarios: 0.0005 / 0.002)
+
+primary_start: "2020-01-01"    # survivorship-safe primary backtest window
+calendar_index: "000001.SH"
+benchmarks: ["000300.SH", "000905.SH"]

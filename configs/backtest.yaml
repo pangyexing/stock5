@@ -1,0 +1,7 @@
+# Backtest defaults
+start: "2020-01-01"
+end: null                      # null = latest available
+initial_cash: 250000
+benchmark: "000300.SH"
+slippage_scenarios: [0.0005, 0.001, 0.002]
+rebalance: weekly              # core strategy cadence
