@@ -25,8 +25,12 @@ $PY/stock5 db migrate                         # apply db/migrations/*.sql (q5_* 
 $PY/stock5 compute-factors [--only mom_60]    # factor values → data/factors/{raw,std}
 $PY/stock5 eval-factor --all                  # IC evaluation + acceptance gate + dashboard
 $PY/stock5 regime                             # market regime series → data/labels/regime.parquet
-$PY/stock5 train                              # walk-forward LightGBM + OOS scores
+$PY/stock5 train                              # walk-forward LightGBM + OOS scores (production: registry + scores.parquet)
+$PY/stock5 train --experiment e1_rankic_es    # configs/experiments/<name>.yaml overrides → data/labels/experiments/<name>.parquet (registry untouched)
+$PY/stock5 eval-scores --scores PATH          # cross-sectional eval + paired diff vs baseline (the experiment adoption gate)
+$PY/stock5 blend-scores --inputs A,B --out P  # per-date z-score blend of score sets
 $PY/stock5 backtest --strategy ensemble       # full backtest → artifacts/runs/<id>/report.html
+$PY/stock5 backtest --scores PATH             # backtest on an alternative score set (single-path, ±3pp/yr noise — sanity only)
 $PY/stock5 daily [--dry-run]                  # live pipeline (sync→score→orders→email)
 $PY/stock5 confirm-fills                      # confirm yesterday's orders interactively
 $PY/stock5 refit                              # monthly: re-gate factors + retrain
@@ -51,9 +55,16 @@ tables, mirrored to `data/lake/` parquet by `sync`. Legacy tables (`agent_*`, `t
   with future GP mining), `library/` (~80 factors in 13 category modules), `preprocess.py`
   (winsorize→industry+size neutralize→zscore), `labels.py` (fwd returns, T+1-entry
   lagged), `evaluate.py` (RankIC/quintiles + acceptance gate → q5_factor_meta.status).
-- `models/` — walk-forward monthly refits, purged (11d) + embargoed (5d) validation,
-  fixed LightGBM hyperparameters (do not tune per refit — overfitting guard), artifacts
-  in `artifacts/models/<model_id>/`, OOS scores in `data/labels/scores.parquet`.
+- `models/` — walk-forward monthly refits, purged (max(purge_days, horizon+1)) + embargoed
+  (5d) validation, fixed LightGBM hyperparameters (do not tune per refit — overfitting
+  guard), artifacts in `artifacts/models/<model_id>/`, OOS scores in
+  `data/labels/scores.parquet`. `scoring.py` is the single score-composition path
+  (seed-ensemble z-mean + epsilon tie-break) shared by train and live — never fork it.
+  Experiments: `train --experiment <name>` merges `configs/experiments/<name>.yaml`
+  over `model.yaml`, writes scores + meta sidecar to `data/labels/experiments/`, and
+  must never touch q5_model_registry or scores.parquet (live reads both). Judge
+  experiments with `eval-scores` (paired per-date diffs, NW t-stats), not single
+  backtests — top-10 backtest returns swing ±3pp/yr on benign scoring changes.
 - `strategies/` — `base.py` (Strategy protocol + registry), `core_rotation.py` (weekly
   top-10 with buffer ranks: hold while rank ≤ 25), `satellites.py` (northbound / limit-up
   / earnings-drift, daily cadence, own entry-exit books), `ensemble.py` (production

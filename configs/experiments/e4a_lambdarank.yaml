@@ -1,0 +1,10 @@
+# E4a: lambdarank with per-date groups; 5 relevance buckets from the rank label.
+# truncation_level 100 focuses gradient on the top ~100 ranks (matches the
+# strategy's top-10-from-top-50 consumption). RankIC early stop: LightGBM's
+# native ndcg@k on 4000-name groups is too noisy a stopping signal.
+lgbm:
+  objective: lambdarank
+es_metric: rank_ic
+rank:
+  n_buckets: 5
+  truncation_level: 100

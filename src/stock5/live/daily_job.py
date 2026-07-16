@@ -30,10 +30,12 @@ def _run_log(run_id: str, status: str, run_date: dt.date, error: str | None = No
 
 
 def _score_today(asof: dt.date) -> pl.DataFrame:
-    """Score today's cross-section with the freshest model; the previous month's
-    model breaks score ties at epsilon weight (matches walk-forward scoring)."""
+    """Score today's cross-section with the freshest refit; the previous month's
+    refit breaks score ties at epsilon weight. Composition lives in
+    models/scoring.py — shared with walk-forward training so the two never drift."""
     from stock5.factors.compute import load_factor
     from stock5.models.registry import load_model
+    from stock5.models.scoring import compose_scores
     from stock5.models.train import scores_path
 
     rows = db.fetch_all(
@@ -42,7 +44,7 @@ def _score_today(asof: dt.date) -> pl.DataFrame:
     if not rows:
         raise RuntimeError("no model in registry — run `stock5 train` first")
     model_ids = [r[0] for r in rows]
-    booster, features = load_model(model_ids[0])
+    boosters, features = load_model(model_ids[0])
 
     df = None
     for name in features:
@@ -51,11 +53,8 @@ def _score_today(asof: dt.date) -> pl.DataFrame:
     if df is None or df.is_empty():
         raise RuntimeError(f"no factor values for {asof} — factor computation incomplete?")
     X = df.select(features).to_numpy()
-    pred = booster.predict(X, num_iteration=booster.best_iteration)
-    if len(model_ids) >= 2:
-        prev_booster, _ = load_model(model_ids[1])
-        prev = prev_booster.predict(X)
-        pred = pred + 1e-6 * (prev - prev.mean()) / (prev.std() + 1e-12)
+    prev_boosters = load_model(model_ids[1])[0] if len(model_ids) >= 2 else None
+    pred = compose_scores(boosters, X, prev_boosters=prev_boosters)
     scored = df.select("trade_date", "ts_code").with_columns(
         score=pl.Series(pred.astype(np.float32)), model_id=pl.lit(model_ids[0])
     )

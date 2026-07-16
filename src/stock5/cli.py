@@ -67,12 +67,13 @@ def backtest(
     strategy: str = typer.Option("naive_top10", help="Strategy name"),
     start: str = typer.Option(None, help="Override start date YYYY-MM-DD"),
     end: str = typer.Option(None, help="Override end date YYYY-MM-DD"),
+    scores: Path = typer.Option(None, help="Alternative score parquet (experiment ablations)"),
 ) -> None:
     """Run a backtest and produce an HTML report."""
     setup_logging("backtest")
     from stock5.backtest.runner import run_from_cli
 
-    run_from_cli(config, strategy, start, end)
+    run_from_cli(config, strategy, start, end, scores_path=scores)
 
 
 @app.command("compute-factors")
@@ -100,12 +101,81 @@ def eval_factor(
 
 
 @app.command()
-def train() -> None:
+def train(
+    experiment: str = typer.Option(
+        None, help="Run as experiment: configs/experiments/<name>.yaml overrides model.yaml; "
+                   "scores go to data/labels/experiments/<name>.parquet; the model registry "
+                   "and production scores.parquet stay untouched"
+    ),
+    first_refit: str = typer.Option(
+        None, "--first-refit",
+        help="Override first refit date YYYY-MM-DD (experiment smoke tests only)"
+    ),
+) -> None:
     """Walk-forward train the ranking model and register artifacts."""
     setup_logging("train")
+    import yaml
+
+    from stock5.config import CONFIG_DIR, get_base_config
     from stock5.models.train import walk_forward_train
 
-    walk_forward_train()
+    if experiment is None:
+        if first_refit:
+            # a shortened production run would truncate scores.parquet and pollute
+            # the registry the live job reads from — refuse
+            raise typer.BadParameter("--first-refit requires --experiment")
+        walk_forward_train()
+        return
+    exp_path = CONFIG_DIR / "experiments" / f"{experiment}.yaml"
+    if not exp_path.exists():
+        raise typer.BadParameter(f"no such experiment config: {exp_path}")
+    overrides = yaml.safe_load(exp_path.read_text()) or {}
+    if first_refit:
+        overrides["first_refit"] = first_refit
+    out = get_base_config().paths.labels / "experiments" / f"{experiment}.parquet"
+    walk_forward_train(overrides=overrides, out_path=out, register=False)
+
+
+@app.command("eval-scores")
+def eval_scores(
+    scores: Path = typer.Option(..., help="Score parquet to evaluate"),
+    baseline: Path = typer.Option(
+        None, help="Baseline scores for the paired comparison (default: production scores.parquet)"
+    ),
+    start: str = typer.Option(None, help="Start date YYYY-MM-DD"),
+    end: str = typer.Option(None, help="End date YYYY-MM-DD"),
+    backtest: bool = typer.Option(
+        False, help="Also run a single-path core_rotation backtest (sanity only, ±3pp/yr noise)"
+    ),
+) -> None:
+    """Cross-sectional evaluation of a score set: RankIC, decile curve, top-k
+    capture, churn, and a paired diff vs baseline (the experiment adoption gate)."""
+    setup_logging("eval-scores")
+    from stock5.models.score_eval import evaluate_cli
+
+    evaluate_cli(
+        scores, baseline=baseline,
+        start=dt.date.fromisoformat(start) if start else None,
+        end=dt.date.fromisoformat(end) if end else None,
+        with_backtest=backtest,
+    )
+
+
+@app.command("blend-scores")
+def blend_scores(
+    inputs: str = typer.Option(..., help="Comma-separated score parquet paths"),
+    weights: str = typer.Option(None, help="Comma-separated weights (default: equal)"),
+    out: Path = typer.Option(..., help="Output parquet path"),
+) -> None:
+    """Blend score sets: per-date z-score each input, weighted mean over common rows."""
+    setup_logging("blend-scores")
+    from stock5.models.score_eval import blend_score_files
+
+    blend_score_files(
+        [Path(p.strip()) for p in inputs.split(",")],
+        [float(w) for w in weights.split(",")] if weights else None,
+        out,
+    )
 
 
 @app.command()

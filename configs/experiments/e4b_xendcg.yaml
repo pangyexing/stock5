@@ -1,0 +1,7 @@
+# E4b: rank_xendcg (cross-entropy NDCG surrogate) — same setup as E4a.
+lgbm:
+  objective: rank_xendcg
+es_metric: rank_ic
+rank:
+  n_buckets: 5
+  truncation_level: 100

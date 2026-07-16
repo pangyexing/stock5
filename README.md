@@ -65,6 +65,29 @@ $PY/stock5 refit                 # 每月：因子重估 + 模型重训
 平坦）；A股动量因子为负（反转主导）；卫星策略当前实现为负贡献，已默认停用；市场状态
 择时降低收益与夏普，仅作为邮件参考信息；止损有效（回撤 -33% → -23%）。
 
+## 模型实验流程（2026-07 新增）
+
+单次回测收益对无害的评分配置变化波动 ±3pp/年，**不能**作为模型改进的判据。实验统一走
+截面配对检验：
+
+```bash
+$PY/stock5 train --experiment <name>      # configs/experiments/<name>.yaml 覆盖 model.yaml
+                                          # 评分写入 data/labels/experiments/，不碰注册表与生产评分
+$PY/stock5 eval-scores --scores data/labels/experiments/<name>.parquet \
+    --baseline data/labels/experiments/baseline.parquet   # 配对逐日差 + Newey-West t
+$PY/stock5 blend-scores --inputs A,B --weights 0.5,0.5 --out PATH   # 多评分融合
+$PY/stock5 backtest --scores PATH         # 单路径回测，仅作 sanity check
+```
+
+采纳门槛（对照基线）：top-10 捕获逐日配对差 NW t ≥ 2 且 ≥ +0.08pp/10日，同时不劣化
+top_sep / 分年胜率 / 换手 / RankIC。
+
+**2026-07 筛选结论**（12 个候选全部未过门槛，生产配置维持不变）：20 日标签期
+（+0.17pp/20日，t≈1.0，不显著）为最强候选；**多种子集成显著为负**（-0.12pp，t -2.2，
+顶部 alpha 依赖单模型 conviction，与"旧模型平均有害"结论一致）；lambdarank/rank_xendcg
+严重失败（IC 减半）；波动率缩放标签为负；top 加权虽使 top_sep 翻倍但牺牲整体 IC。
+详见 `artifacts/experiments/*/eval.json`。
+
 ## 风险须知
 
 - 数据库缺少大部分已退市股票 → **回测存在幸存者偏差**，主回测窗口为 2020 年至今，

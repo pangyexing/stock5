@@ -7,6 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import polars as pl
 import yaml
 from loguru import logger
 
@@ -28,7 +29,10 @@ def _git_sha() -> str | None:
         return None
 
 
-def run_from_cli(config_path: Path, strategy_name: str, start: str | None, end: str | None) -> Path:
+def run_from_cli(
+    config_path: Path, strategy_name: str, start: str | None, end: str | None,
+    scores_path: Path | None = None,
+) -> Path:
     cfg_raw = load_yaml(config_path.stem) if config_path.parent.name == "configs" else (
         yaml.safe_load(config_path.read_text()) or {}
     )
@@ -42,7 +46,11 @@ def run_from_cli(config_path: Path, strategy_name: str, start: str | None, end: 
         start=start_d, end=end_d,
         initial_cash=float(cfg_raw.get("initial_cash", 250_000)),
     )
-    strategy = get_strategy(strategy_name)
+    strategy_kwargs = {}
+    if scores_path is not None:
+        strategy_kwargs["scores"] = pl.read_parquet(scores_path)
+        logger.info(f"backtest on alternative scores: {scores_path}")
+    strategy = get_strategy(strategy_name, **strategy_kwargs)
     out = run_backtest(bt_cfg, strategy)
     benchmark = cfg_raw.get("benchmark", base.benchmarks[0])
     out.metrics = compute_metrics(out.nav, out.trades, benchmark)
@@ -58,6 +66,7 @@ def run_from_cli(config_path: Path, strategy_name: str, start: str | None, end: 
         "start": str(start_d),
         "end": str(end_d),
         "git_sha": _git_sha(),
+        "scores_path": str(scores_path) if scores_path else None,
         "config_hash": config_hash({**cfg_raw, "strategy": strategy_name}),
         "metrics": out.metrics,
         "skipped_orders": out.skipped[:50],

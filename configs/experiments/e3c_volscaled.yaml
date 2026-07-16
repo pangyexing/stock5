@@ -1,0 +1,4 @@
+# E3c: vol-scaled label — excess return / trailing 20d vol (floored at the
+# per-date 10% quantile). Stops high-beta junk from dominating the label top.
+label:
+  kind: rank_vol_scaled

@@ -1,0 +1,4 @@
+# E1: early-stop on cross-sectional RankIC instead of validation L2.
+# L2 optimizes point error dominated by the (already well-separated) losers;
+# RankIC stops where cross-sectional ordering generalizes best.
+es_metric: rank_ic

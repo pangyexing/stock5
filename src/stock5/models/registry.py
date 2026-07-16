@@ -23,7 +23,7 @@ def _sanitize(obj):
 
 
 def save_model(
-    booster: lgb.Booster,
+    boosters: lgb.Booster | list[lgb.Booster],
     *,
     refit_date: dt.date,
     features: list[str],
@@ -32,10 +32,18 @@ def save_model(
     train_start: dt.date,
     train_end: dt.date,
 ) -> str:
+    """Persist one refit. A single booster keeps the v1 layout (model.txt);
+    a seed ensemble is written as model_0.txt..model_{k-1}.txt."""
+    if isinstance(boosters, lgb.Booster):
+        boosters = [boosters]
     model_id = f"lgbm_{refit_date:%Y%m%d}_{config_hash(params)[:8]}"
     out = get_base_config().paths.models / model_id
     out.mkdir(parents=True, exist_ok=True)
-    booster.save_model(str(out / "model.txt"))
+    if len(boosters) == 1:
+        boosters[0].save_model(str(out / "model.txt"))
+    else:
+        for i, b in enumerate(boosters):
+            b.save_model(str(out / f"model_{i}.txt"))
     (out / "features.json").write_text(json.dumps(features, ensure_ascii=False))
     (out / "meta.json").write_text(
         json.dumps(
@@ -61,11 +69,15 @@ def save_model(
     return model_id
 
 
-def load_model(model_id: str) -> tuple[lgb.Booster, list[str]]:
+def load_model(model_id: str) -> tuple[list[lgb.Booster], list[str]]:
+    """-> (seed boosters, features). v1 single-model artifacts (model.txt)
+    load as a one-element list."""
     out = get_base_config().paths.models / model_id
-    booster = lgb.Booster(model_file=str(out / "model.txt"))
+    seed_files = sorted(out.glob("model_*.txt"), key=lambda p: int(p.stem.split("_")[1]))
+    files = seed_files or [out / "model.txt"]
+    boosters = [lgb.Booster(model_file=str(f)) for f in files]
     features = json.loads((out / "features.json").read_text())
-    return booster, features
+    return boosters, features
 
 
 def latest_model_id() -> str | None:

@@ -1,0 +1,6 @@
+# E3d: per-date clip of the excess return at 1%/99% quantiles before ranking.
+# The clipped top tail (often unbuyable limit-up runners under T+1 one-word
+# boards) collapses into rank ties the model stops chasing.
+label:
+  kind: rank_clipped
+  clip_q: 0.99

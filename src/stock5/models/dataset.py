@@ -19,24 +19,77 @@ def accepted_factors() -> list[str]:
     return [r[0] for r in rows]
 
 
-def build_dataset(factor_names: list[str], horizon: int = 10) -> pl.DataFrame:
-    """Wide frame: trade_date, ts_code, y (rank-transformed excess fwd return), factors..."""
+def cfg_label_spec(cfg: dict) -> dict:
+    """Normalized label spec from a model config; `label_horizon` kept as alias."""
+    spec = dict(cfg.get("label") or {})
+    spec.setdefault("horizon", cfg.get("label_horizon", 10))
+    spec.setdefault("kind", "rank")
+    spec["horizon"] = int(spec["horizon"])
+    return spec
+
+
+def build_dataset(
+    factor_names: list[str], horizon: int = 10, label_spec: dict | None = None
+) -> pl.DataFrame:
+    """Wide frame: trade_date, ts_code, y (rank-transformed excess fwd return), factors...
+
+    label_spec["kind"] selects the pre-rank transform of the excess return:
+      rank            — rank the raw excess (default, v1 behavior)
+      rank_vol_scaled — excess / trailing 20d vol (floored at the per-date
+                        `vol_floor_q` quantile) so high-vol junk stops dominating
+                        the top of the label
+      rank_clipped    — per-date clip at `clip_q` quantiles before ranking; the
+                        clipped tail collapses into rank ties, so the model stops
+                        spending capacity on (often unbuyable limit-up) runners
+    """
+    spec = {"kind": "rank", **(label_spec or {})}
     labels = load_labels().select("trade_date", "ts_code", f"exc_{horizon}")
     df = labels.rename({f"exc_{horizon}": "exc"})
     for name in factor_names:
         fac = load_factor(name, std=True).rename({"value": name})
         df = df.join(fac, on=["trade_date", "ts_code"], how="left")
-    # label: cross-sectional rank of excess return -> [-1, 1]. Unrealized forward
-    # returns are stored as NaN — normalize to null so y is null there (rank skips
-    # nulls). Rows are KEPT: recent unlabeled dates still need model scores; training
-    # slices drop null-y rows explicitly.
-    df = df.with_columns(pl.col("exc").fill_nan(None)).with_columns(
+    # Unrealized forward returns are stored as NaN — normalize to null so y is
+    # null there (rank skips nulls). Rows are KEPT: recent unlabeled dates still
+    # need model scores; training slices drop null-y rows explicitly.
+    df = df.with_columns(pl.col("exc").fill_nan(None))
+
+    kind = spec["kind"]
+    if kind == "rank":
+        df = df.with_columns(_y_raw=pl.col("exc"))
+    elif kind == "rank_vol_scaled":
+        # vol_20 raw is stored negated (low-vol premium: higher = calmer) — negate back
+        vol = load_factor("vol_20", std=False).select(
+            "trade_date", "ts_code", _vol=-pl.col("value")
+        )
+        floor_q = float(spec.get("vol_floor_q", 0.10))
+        df = (
+            df.join(vol, on=["trade_date", "ts_code"], how="left")
+            .with_columns(pl.col("_vol").fill_nan(None))
+            .with_columns(
+                pl.col("_vol").clip(pl.col("_vol").quantile(floor_q).over("trade_date"))
+            )
+            .with_columns(_y_raw=pl.col("exc") / pl.col("_vol"))  # null vol -> null y
+            .drop("_vol")
+        )
+    elif kind == "rank_clipped":
+        hi_q = float(spec.get("clip_q", 0.99))
+        df = df.with_columns(
+            _y_raw=pl.col("exc").clip(
+                pl.col("exc").quantile(1.0 - hi_q).over("trade_date"),
+                pl.col("exc").quantile(hi_q).over("trade_date"),
+            )
+        )
+    else:
+        raise ValueError(f"unknown label.kind: {kind!r}")
+
+    # label: cross-sectional rank of the (transformed) excess return -> [-1, 1]
+    df = df.with_columns(
         y=(
-            (pl.col("exc").rank().over("trade_date") - 1)
-            / (pl.col("exc").count().over("trade_date") - 1).clip(1)
+            (pl.col("_y_raw").rank().over("trade_date") - 1)
+            / (pl.col("_y_raw").count().over("trade_date") - 1).clip(1)
             * 2.0 - 1.0
         ).cast(pl.Float32)
-    )
+    ).drop("_y_raw")
     n_labeled = df["y"].is_not_null().sum()
     logger.info(f"dataset: {len(df):,} rows ({n_labeled:,} labeled) x {len(factor_names)} features")
     return df
@@ -50,13 +103,16 @@ class Split:
     val_start: dt.date           # validation = [val_start, train_end], embargoed
 
 
-def walk_forward_splits(all_dates: list[dt.date]) -> list[Split]:
-    cfg = load_yaml("model")
+def walk_forward_splits(all_dates: list[dt.date], cfg: dict | None = None) -> list[Split]:
+    cfg = cfg if cfg is not None else load_yaml("model")
     first_refit = dt.date.fromisoformat(cfg.get("first_refit", "2020-01-01"))
     train_start_cfg = dt.date.fromisoformat(cfg.get("train_start", "2018-06-01"))
     rolling_m = int(cfg.get("rolling_months", 36))
     val_m = int(cfg.get("val_months", 3))
-    purge = int(cfg.get("purge_days", 11))
+    # purge must always cover the label horizon: a train label written at T uses
+    # returns through T+1+horizon, which must be fully realized before the refit
+    horizon = cfg_label_spec(cfg)["horizon"]
+    purge = max(int(cfg.get("purge_days", 0)), horizon + 1)
     last = all_dates[-1]
 
     # month starts from first_refit to now

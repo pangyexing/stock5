@@ -1,0 +1,4 @@
+# E5: 5-seed bagging — per refit, mean of per-date z-scored seed predictions.
+# Variance reducer (the ±3pp/yr scoring noise); softer gate: non-degradation +
+# churn reduction suffices.
+seeds: [42, 7, 202, 777, 3407]

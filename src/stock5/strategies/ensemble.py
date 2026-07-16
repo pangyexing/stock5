@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import polars as pl
 from loguru import logger
 
 from stock5.data import calendar
@@ -32,8 +33,8 @@ class Ensemble(Strategy):
     # future research; enable only after each shows standalone edge in backtests.
     satellites_enabled = False
 
-    def __init__(self):
-        self.core = CoreRotation()
+    def __init__(self, scores: pl.DataFrame | None = None):
+        self.core = CoreRotation(scores)
         self.satellites = (
             [SatNorthbound(), SatLimitUp(), SatDrift()] if self.satellites_enabled else []
         )

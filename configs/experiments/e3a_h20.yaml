@@ -1,0 +1,4 @@
+# E3a: 20-day label horizon (purge auto-derives to 21 trading days).
+# Judged on exc_20 capture; must not degrade exc_10 capture > 0.05pp.
+label:
+  horizon: 20

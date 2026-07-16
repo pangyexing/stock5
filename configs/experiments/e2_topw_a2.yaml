@@ -1,0 +1,5 @@
+# E2a: top-weighted regression, w = 1 + 2*clip(y,0,1). Direct attack on the
+# flat-top problem: model capacity shifts to separating winners.
+weights:
+  kind: top_linear
+  alpha: 2.0

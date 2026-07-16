@@ -1,0 +1,4 @@
+# E2b: stronger top weighting, w = 1 + 4*clip(y,0,1) (top name weight 5x).
+weights:
+  kind: top_linear
+  alpha: 4.0

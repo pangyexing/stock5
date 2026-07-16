@@ -49,7 +49,12 @@ def register_strategy(cls: type[Strategy]) -> type[Strategy]:
     return cls
 
 
-def get_strategy(name: str) -> Strategy:
+def get_strategy(name: str, **kwargs) -> Strategy:
+    """Instantiate a registered strategy. Extra kwargs (e.g. scores=) are passed
+    through only if the strategy's __init__ accepts them, so alternative score
+    sets can be injected without every strategy knowing about them."""
+    import inspect
+
     import stock5.strategies.naive_top10  # noqa: F401  (populate registry)
 
     for mod in ("core_rotation", "ensemble"):
@@ -59,4 +64,6 @@ def get_strategy(name: str) -> Strategy:
             pass
     if name not in _REGISTRY:
         raise KeyError(f"unknown strategy '{name}' (available: {sorted(_REGISTRY)})")
-    return _REGISTRY[name]()
+    cls = _REGISTRY[name]
+    accepted = inspect.signature(cls.__init__).parameters
+    return cls(**{k: v for k, v in kwargs.items() if k in accepted})
