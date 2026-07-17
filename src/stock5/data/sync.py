@@ -29,7 +29,7 @@ DATE_COLS = {
     "suspend_date", "resume_date", "float_date", "pre_date", "actual_date", "modify_date",
     "first_ann_date", "imp_ann_date", "base_date", "cal_date", "record_date", "ex_date",
     "pay_date", "div_listdate", "exp_date", "setup_date", "list_dt", "month", "date",
-    "start_date", "quarter", "maturity_date",
+    "start_date", "maturity_date", "report_date",
 }
 
 
@@ -111,6 +111,8 @@ TABLES: list[TableSpec] = [
     TableSpec("cb_basic", mode="full"),
     TableSpec("cb_share", mode="full"),
     TableSpec("cb_daily", mode="full"),
+    # analyst reports (merged from stock_new 2026-07-17; ~600 reports/day, as-published)
+    TableSpec("report_rc", watermark="report_date", overlap_days=10, partition=True),
 ]
 
 TABLE_MAP = {t.name: t for t in TABLES}

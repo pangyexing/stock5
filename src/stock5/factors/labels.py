@@ -1,8 +1,8 @@
 """Forward-return labels: execution-lagged (T+1 entry), universe-median-excess.
 
 fwd_h(T) = hfq_close(T+1+h) / hfq_close(T+1) - 1   — what a signal at close T earns.
-Stored long: trade_date, ts_code, in_universe, fwd_1, fwd_5, fwd_10, fwd_20,
-             exc_1, exc_5, exc_10, exc_20 (excess vs universe median that date)."""
+Stored long: trade_date, ts_code, fwd_h and exc_h (excess vs universe median
+that date) for h in HORIZONS; 40/60 exist for term-structure measurement."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from loguru import logger
 from stock5.config import get_base_config
 from stock5.factors.base_panel import FeaturePanel
 
-HORIZONS = (1, 5, 10, 20)
+HORIZONS = (1, 5, 10, 20, 40, 60)
 
 
 def compute_labels(panel: FeaturePanel) -> pl.DataFrame:

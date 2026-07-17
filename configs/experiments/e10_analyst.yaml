@@ -1,0 +1,8 @@
+# E10 (roadmap 4a): analyst-expectation features into the model via features_add.
+# The revision factors are a covered-subset signal (49% coverage; analyst
+# coverage is the structural ceiling) that cannot clear the universe-wide
+# factor gate — but LightGBM treats NaN as missing and splits around it, so
+# the model channel is the fair test. Factor-level evidence: monotone IC
+# ladder to 60d (slow expectation diffusion), the zoo's missing medium-horizon
+# style. Adoption gate: paired cap@10 vs production, NW t >= 2 AND >= +0.08pp.
+features_add: [eps_rev_ratio_90, eps_rev_mag_90, rating_mom_120, analyst_cov_chg]

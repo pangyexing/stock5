@@ -75,8 +75,9 @@ def register_factor(
 def load_library() -> dict[str, FactorSpec]:
     """Import all library modules so the registry is populated."""
     from stock5.factors.library import (  # noqa: F401
-        chips, credibility, events, graph, growth, holders, liquidity, misc,
-        moneyflow, momentum, northbound, quality, reversal, valuation, volatility,
+        analyst, chips, credibility, events, graph, growth, holders, liquidity,
+        misc, moneyflow, momentum, northbound, quality, reversal, valuation,
+        volatility,
     )
 
     return FACTOR_REGISTRY

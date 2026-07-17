@@ -28,7 +28,7 @@ from stock5.factors.labels import load_labels
 from stock5.factors.spec import load_library
 from stock5.utils import db
 
-HORIZONS = (1, 5, 10, 20)
+HORIZONS = (1, 5, 10, 20, 40, 60)  # 40/60 measure decay only — the gate stays 10/20
 REGIME_SLICE_HORIZONS = (10, 20)   # gate horizons only — keeps eval_metrics compact
 REGIME_MIN_DATES = 30              # skip tier slices with fewer IC observations
 
