@@ -53,7 +53,7 @@ def run_from_cli(
     strategy = get_strategy(strategy_name, **strategy_kwargs)
     out = run_backtest(bt_cfg, strategy)
     benchmark = cfg_raw.get("benchmark", base.benchmarks[0])
-    out.metrics = compute_metrics(out.nav, out.trades, benchmark)
+    out.metrics = {**out.metrics, **compute_metrics(out.nav, out.trades, benchmark)}
 
     run_id = f"bt_{strategy_name}_{dt.datetime.now():%Y%m%d_%H%M%S}"
     run_dir = base.paths.runs / run_id

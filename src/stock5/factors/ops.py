@@ -253,3 +253,29 @@ def rolling_resid(ret: np.ndarray, bench_ret: np.ndarray, w: int) -> np.ndarray:
 def rolling_resid_vol(ret: np.ndarray, bench_ret: np.ndarray, w: int) -> np.ndarray:
     """Idiosyncratic volatility: std of residual from single-factor market model."""
     return ts_std(rolling_resid(ret, bench_ret, w), w)
+
+
+def peer_mean(x: np.ndarray, membership: np.ndarray, exclude_self: bool = True) -> np.ndarray:
+    """Graph aggregation: mean of x over each stock's group peers (roadmap 3a).
+
+    membership: (n_codes x n_groups) binary matrix; a stock in several groups
+    averages over the multiset union of those groups' members. NaN entries of x
+    contribute nothing; stocks with no group or no valid peer get NaN.
+    Sparse matmuls keep this O(nnz) — dense would be minutes per factor.
+    """
+    from scipy import sparse
+
+    B = sparse.csr_matrix(np.nan_to_num(membership, nan=0.0).astype(np.float64))
+    BT = B.T.tocsr()
+    m = ~np.isnan(x)
+    V = np.where(m, x, 0.0)
+    S = (BT @ V.T).T                       # (T x G) group sums of valid values
+    C = (BT @ m.astype(np.float64).T).T    # (T x G) valid-member counts
+    psum = (B @ S.T).T                     # (T x N) summed over own groups
+    pcnt = (B @ C.T).T
+    if exclude_self:
+        k = np.asarray(B.sum(axis=1)).ravel()  # own-membership count per stock
+        psum = psum - V * k
+        pcnt = pcnt - m * k
+    with np.errstate(all="ignore"):
+        return np.where(pcnt >= 1, psum / np.maximum(pcnt, 1.0), np.nan)

@@ -216,3 +216,95 @@ class TestLookahead:
         b.begin_day(md, 1)
         with pytest.raises(AssertionError):
             b.execute_pending(md, 1)
+
+
+class TestBoardOpeningFills:
+    def test_broken_board_fills_at_limit_price(self):
+        # day1 opens at the 11.0 limit but the board broke intraday
+        # (open_times > 0): a queued buy fills AT the limit price
+        md = make_md([[10.0], [11.0], [11.5]], [[10.0], [11.0], [11.6]],
+                     up=[[11.0], [11.0], [12.1]])
+        b = make_broker()
+        b.board_open = np.array([[np.nan], [2.0], [np.nan]])
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        pos = b.positions["000000.SZ"]
+        assert pos.qty > 0
+        assert b.trades[-1].price == pytest.approx(11.0)  # limit price, no slippage on top
+
+    def test_sealed_board_still_blocks(self):
+        # open_times == 0 (sealed all day): the old binary no-fill holds
+        md = make_md([[10.0], [11.0], [11.5]], [[10.0], [11.0], [11.6]],
+                     up=[[11.0], [11.0], [12.1]])
+        b = make_broker()
+        b.board_open = np.array([[np.nan], [0.0], [np.nan]])
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        assert "000000.SZ" not in b.positions
+        assert len(b.pending) == 1
+        assert b.pending[0].block_reason == "sealed_board"
+
+    def test_no_matrix_falls_back_to_binary(self):
+        md = make_md([[10.0], [11.0], [11.5]], [[10.0], [11.0], [11.6]],
+                     up=[[11.0], [11.0], [12.1]])
+        b = make_broker()  # board_open is None
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        assert "000000.SZ" not in b.positions
+
+    def test_expired_order_records_foregone_return(self):
+        # sealed on days 1-2, order ttl runs out on day 2; close_ffill day2 =
+        # 12.0 vs block price 11.0 -> foregone +9.09%
+        md = make_md([[10.0], [11.0], [11.9]], [[10.0], [11.0], [12.0]],
+                     up=[[11.0], [11.0], [11.9]])
+        b = make_broker()
+        b.board_open = np.array([[np.nan], [0.0], [0.0]])
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000, ttl=2)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        b.begin_day(md, 2)
+        b.execute_pending(md, 2)
+        assert not b.pending
+        assert len(b.nonexec) == 1
+        rec = b.nonexec[0]
+        assert rec["reason"] == "sealed_board"
+        assert rec["foregone_ret"] == pytest.approx(12.0 / 11.0 - 1.0)
+
+    def test_sell_fills_at_down_limit_when_board_breaks(self):
+        md = make_md([[10.0], [9.0], [9.5]], [[10.0], [9.0], [9.5]],
+                     dn=[[9.0], [9.0], [8.1]])
+        b = make_broker()
+        b.board_open = np.array([[np.nan], [1.0], [np.nan]])
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000)])
+        # hand-fill via day 0? buy would fill day1 at down-limit open... simpler:
+        # seed the position directly
+        b.pending.clear()
+        from stock5.backtest.broker_sim import Position
+        b.positions["000000.SZ"] = Position("000000.SZ", 1000, 1000, 10.0, D[0])
+        b.submit([Order("000000.SZ", "sell", D[0], qty=1000)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        assert "000000.SZ" not in b.positions
+        assert b.trades[-1].price == pytest.approx(9.0)
+
+
+class TestAdvCap:
+    def test_buy_capped_at_adv_share(self):
+        # ADV = 100 (thousand CNY) = 100_000 CNY; cap 5% -> 5_000 CNY -> 4 lots @10
+        md = make_md([[10.0], [10.0], [10.0]], [[10.0], [10.0], [10.0]])
+        md.amount[:] = 100.0
+        b = make_broker(cash=500_000)
+        b.adv_cap_pct = 0.05
+        b.begin_day(md, 0)
+        b.submit([Order("000000.SZ", "buy", D[0], value=50_000)])
+        b.begin_day(md, 1)
+        b.execute_pending(md, 1)
+        assert b.positions["000000.SZ"].qty == 500  # 5_000 CNY // (100 shares * 10) = 5 lots

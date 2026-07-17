@@ -150,3 +150,40 @@ class TestMarketModel:
         ret = np.column_stack([1.5 * bench])
         rv = ops.rolling_resid_vol(ret, bench, 60)
         assert rv[-1, 0] == pytest.approx(0.0, abs=1e-9)
+
+
+class TestPeerMean:
+    def test_excludes_self_and_averages_group(self):
+        from stock5.factors.ops import peer_mean
+        # 3 stocks, one group containing all: peer mean of stock0 = mean(x1, x2)
+        x = np.array([[1.0, 2.0, 3.0]])
+        B = np.ones((3, 1))
+        out = peer_mean(x, B)
+        assert out[0, 0] == pytest.approx(2.5)
+        assert out[0, 1] == pytest.approx(2.0)
+        assert out[0, 2] == pytest.approx(1.5)
+
+    def test_nan_member_ignored_and_isolated_stock_nan(self):
+        from stock5.factors.ops import peer_mean
+        # stock2's value is NaN; stock3 belongs to no group
+        x = np.array([[1.0, 2.0, np.nan, 9.0]])
+        B = np.array([[1.0], [1.0], [1.0], [0.0]])
+        out = peer_mean(x, B)
+        assert out[0, 0] == pytest.approx(2.0)   # only stock1 is a valid peer
+        assert np.isnan(out[0, 2]) or out[0, 2] == pytest.approx(1.5)  # nan self: peers 0,1
+        assert np.isnan(out[0, 3])
+
+    def test_multi_group_multiset_union(self):
+        from stock5.factors.ops import peer_mean
+        # stock0 in groups A{0,1} and B{0,2}: peers multiset {1, 2}
+        x = np.array([[10.0, 2.0, 4.0]])
+        B = np.array([[1.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
+        out = peer_mean(x, B)
+        assert out[0, 0] == pytest.approx(3.0)
+
+    def test_include_self(self):
+        from stock5.factors.ops import peer_mean
+        x = np.array([[1.0, 3.0]])
+        B = np.ones((2, 1))
+        out = peer_mean(x, B, exclude_self=False)
+        assert out[0, 0] == pytest.approx(2.0)

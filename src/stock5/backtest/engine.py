@@ -24,6 +24,7 @@ class BacktestConfig:
     initial_cash: float = 250_000.0
     slippage: float | None = None       # None -> from base config
     order_ttl: int = 5
+    adv_cap_pct: float | None = 0.05    # max buy notional as share of 20d ADV
 
 
 @dataclass
@@ -92,10 +93,15 @@ def run_backtest(
 ) -> BacktestOutput:
     base = base or get_base_config()
     if md is None:
-        extras = getattr(strategy, "required_extras", None)
+        extras = list(getattr(strategy, "required_extras", None) or [])
+        if "open_times" not in extras:
+            extras.append("open_times")  # board-opening fills in the broker
         md = load_market_data(cfg.start, cfg.end, cfg=base, extras=extras)
     slippage = cfg.slippage if cfg.slippage is not None else base.costs.slippage
-    broker = Broker(cash=cfg.initial_cash, cost_cfg=base.costs, slippage=slippage)
+    broker = Broker(
+        cash=cfg.initial_cash, cost_cfg=base.costs, slippage=slippage,
+        board_open=md.extras.get("open_times"), adv_cap_pct=cfg.adv_cap_pct,
+    )
 
     start_t = next(i for i, d in enumerate(md.dates) if d >= cfg.start)
     nav_rows = []
@@ -110,7 +116,7 @@ def run_backtest(
         if strategy.is_rebalance_day(date, view):
             ctx = StrategyContext(view, dict(broker.positions), broker.nav(md, t), broker.cash)
             targets = strategy.target_weights(ctx)
-            broker.cancel_all_pending()
+            broker.cancel_all_pending(md, t)
             broker.submit(targets_to_orders(targets, broker, md, t, date, strategy.name, cfg.order_ttl))
 
         nav = broker.nav(md, t)
@@ -138,4 +144,27 @@ def run_backtest(
     )
     if broker.skipped:
         logger.info(f"{len(broker.skipped)} orders skipped (lot > budget)")
-    return BacktestOutput(nav_df, trades_df, broker.skipped, cfg, strategy.name)
+    out = BacktestOutput(nav_df, trades_df, broker.skipped, cfg, strategy.name)
+    out.metrics.update(_nonexec_metrics(broker.nonexec, cfg.initial_cash))
+    if out.metrics["nonexec_events"]:
+        logger.info(
+            f"non-execution: {out.metrics['nonexec_events']:.0f} events "
+            f"(expired buys {out.metrics['nonexec_expired_buys']:.0f}, "
+            f"foregone ≈ {out.metrics['nonexec_foregone_pct']:+.2%} of initial NAV)"
+        )
+    return out
+
+
+def _nonexec_metrics(events: list[dict], initial_cash: float) -> dict:
+    """Aggregate the broker's blocked/expired order log into flat report metrics.
+    foregone_ret is what the name did between the first limit block and order
+    expiry — the return a filled order would have captured (buys only)."""
+    exp_buys = [e for e in events if e["side"] == "buy" and "foregone_ret" in e]
+    foregone_cny = sum(e["value"] * e["foregone_ret"] for e in exp_buys)
+    return {
+        "nonexec_events": float(len(events)),
+        "nonexec_expired_buys": float(len(exp_buys)),
+        "nonexec_adv_capped": float(sum(1 for e in events if e["reason"] == "adv_cap")),
+        "nonexec_foregone_cny": round(foregone_cny, 0),
+        "nonexec_foregone_pct": foregone_cny / initial_cash,
+    }

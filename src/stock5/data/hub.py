@@ -139,8 +139,9 @@ def _load_extras(
                     status=pl.when(pl.col("limit") == "U").then(1.0)
                     .when(pl.col("limit") == "D").then(-1.0)
                     .otherwise(0.5),  # Z: touched limit but broke (炸板)
-                    ft_min=pl.col("first_time").str.slice(0, 2).cast(pl.Int32, strict=False) * 60
-                    + pl.col("first_time").str.slice(3, 2).cast(pl.Int32, strict=False),
+                    # first_time is unpadded HMMSS digits ("93054" = 09:30:54)
+                    ft_min=(pl.col("first_time").cast(pl.Int32, strict=False) // 10000) * 60
+                    + pl.col("first_time").cast(pl.Int32, strict=False) // 100 % 100,
                 )
                 .collect()
             )

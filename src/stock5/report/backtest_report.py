@@ -26,6 +26,8 @@ METRIC_LABELS = [
     ("total_fees", "总交易费用", "{:,.0f} 元"),
     ("n_trades", "交易笔数", "{:.0f}"),
     ("avg_exposure", "平均仓位", "{:.0%}"),
+    ("nonexec_events", "不可成交事件数", "{:.0f}"),
+    ("nonexec_foregone_pct", "不可成交损失(占初始净值)", "{:+.2%}"),
 ]
 
 BENCH_NAMES = {"000300.SH": "沪深300", "000905.SH": "中证500"}

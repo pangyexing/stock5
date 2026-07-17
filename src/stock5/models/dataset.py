@@ -116,6 +116,32 @@ def apply_state_features(
     return df, added
 
 
+def _oneword_entry_flags(dates: list, seal_cut: int) -> pl.DataFrame:
+    """(trade_date, ts_code, _oneword) marking rows whose NEXT trading day is a
+    one-word limit-up board (limit U, sealed by `seal_cut` HHMMSS, never opened)
+    — a T+1 entrant cannot buy those. limit_list_d starts 2020-01: earlier
+    dates simply get no flags."""
+    from stock5.data.sync import scan_table
+
+    ll = (
+        scan_table("limit_list_d")
+        .filter(
+            pl.col("limit") == "U",
+            pl.col("open_times") == 0,
+            pl.col("first_time").cast(pl.Int32, strict=False) <= seal_cut,
+        )
+        .select("trade_date", "ts_code")
+        .collect()
+    )
+    prev = pl.DataFrame({"entry_date": dates[1:], "trade_date": dates[:-1]})
+    return (
+        ll.rename({"trade_date": "entry_date"})
+        .join(prev, on="entry_date", how="inner")
+        .select("trade_date", "ts_code")
+        .with_columns(_oneword=pl.lit(True))
+    )
+
+
 def build_dataset(
     factor_names: list[str],
     horizon: int = 10,
@@ -178,6 +204,20 @@ def build_dataset(
                 pl.col("exc").quantile(hi_q).over("trade_date"),
             )
         )
+    elif kind == "rank_fillprob":
+        # T+1 one-word-board entries are unbuyable — a T+1 entrant earns the
+        # benchmark, not the runner's return. Zero the excess so the sample
+        # ranks mid-book instead of teaching the model to chase sealed boards.
+        dates = sorted(df["trade_date"].unique().to_list())
+        flags = _oneword_entry_flags(dates, seal_cut=int(spec.get("seal_cut", 93100)))
+        df = (
+            df.join(flags, on=["trade_date", "ts_code"], how="left")
+            .with_columns(
+                _y_raw=pl.when(pl.col("_oneword")).then(0.0).otherwise(pl.col("exc"))
+            )
+            .drop("_oneword")
+        )
+        logger.info(f"rank_fillprob: zeroed {len(flags):,} unbuyable one-word entries")
     else:
         raise ValueError(f"unknown label.kind: {kind!r}")
 

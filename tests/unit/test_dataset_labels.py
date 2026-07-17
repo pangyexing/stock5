@@ -195,3 +195,37 @@ class TestStateFeatures:
             dataset.apply_state_features(
                 df, states, {"features": ["st_liq"], "interactions": [("f9", "st_liq")]}
             )
+
+
+class TestFillprobLabel:
+    def test_oneword_entries_rank_at_zero_excess(self, patched, monkeypatch):
+        # mixed-sign cross-section: exc = (i - 4.5)/100. Code 9 (top exc) is a
+        # one-word board on the NEXT day -> its excess is zeroed, so it must
+        # rank between the negative and positive names and code 8 takes the top
+        rows = []
+        for i, c in enumerate(CODES):
+            rows.append({"trade_date": D1, "ts_code": c, "exc_10": (i - 4.5) / 100})
+            rows.append({"trade_date": D2, "ts_code": c, "exc_10": float("nan")})
+        monkeypatch.setattr(dataset, "load_labels", lambda: pl.DataFrame(rows))
+        flags = pl.DataFrame(
+            {"trade_date": [D1], "ts_code": [CODES[9]], "_oneword": [True]}
+        )
+        monkeypatch.setattr(dataset, "_oneword_entry_flags", lambda dates, seal_cut: flags)
+        df = dataset.build_dataset(["f1"], label_spec={"kind": "rank_fillprob"})
+        d1 = df.filter(pl.col("trade_date") == D1)
+        y = {r["ts_code"]: r["y"] for r in d1.to_dicts()}
+        assert y[CODES[8]] == max(y.values()), "top rank must move to the buyable name"
+        assert y[CODES[4]] < y[CODES[9]] < y[CODES[5]], (
+            "zeroed one-word sample must rank between negative and positive excess"
+        )
+
+    def test_no_flags_matches_rank_label(self, patched, monkeypatch):
+        monkeypatch.setattr(
+            dataset, "_oneword_entry_flags",
+            lambda dates, seal_cut: pl.DataFrame(
+                schema={"trade_date": pl.Date, "ts_code": pl.String, "_oneword": pl.Boolean}
+            ),
+        )
+        a = dataset.build_dataset(["f1"], label_spec={"kind": "rank_fillprob"})
+        b = dataset.build_dataset(["f1"], label_spec={"kind": "rank"})
+        assert a["y"].equals(b["y"])

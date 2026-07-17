@@ -43,6 +43,8 @@ class Order:
     ttl: int = 5                    # remaining trading days to attempt
     gap_lo: float | None = None     # cancel buy if open gap (vs pre_close) below this
     gap_hi: float | None = None     # cancel buy if open gap above this
+    block_px: float | None = None   # price at the first limit-block (non-exec accounting)
+    block_reason: str | None = None
 
 
 @dataclass
@@ -68,6 +70,12 @@ class Broker:
     pending: list[Order] = field(default_factory=list)
     trades: list[Trade] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    # open_times matrix from limit_list_d (NaN = not on the limit list that day):
+    # a board that opened intraday (open_times > 0) fills a queued order at the
+    # limit price instead of the old binary no-fill
+    board_open: np.ndarray | None = None
+    adv_cap_pct: float | None = None    # max buy notional as share of 20d ADV
+    nonexec: list[dict] = field(default_factory=list)  # blocked/expired order log
 
     # ---------- daily lifecycle ----------
 
@@ -122,7 +130,44 @@ class Broker:
                     still_pending.append(order)
                 else:
                     logger.debug(f"{date} {order.code} {order.side}: order expired unfilled")
+                    self._record_expiry(order, md, t, date)
         self.pending = still_pending
+
+    def _record_expiry(self, order: Order, md: MarketData, t: int, date: dt.date) -> None:
+        """Non-execution accounting: what the name did between the first limit
+        block and expiry — the return a filled order would have captured."""
+        rec = {
+            "date": date, "code": order.code, "side": order.side,
+            "reason": order.block_reason or "unfilled",
+            "value": float(order.value or 0.0),
+        }
+        j = md.code_pos.get(order.code)
+        if order.block_px and j is not None:
+            px = md.close_ffill[t, j]
+            if not np.isnan(px):
+                rec["foregone_ret"] = float(px / order.block_px - 1.0)
+        self.nonexec.append(rec)
+
+    def _board_opened(self, t: int, j: int) -> bool:
+        """limit_list_d evidence that the board broke intraday (open_times > 0).
+        Without the matrix (unit tests, pre-2020 dates) fall back to the old
+        binary rule: sealed."""
+        if self.board_open is None:
+            return False
+        ot = self.board_open[t, j]
+        return bool(not np.isnan(ot) and ot > 0)
+
+    def _adv_cap(self, md: MarketData, t: int, j: int, window: int = 20) -> float | None:
+        """Max buy notional (CNY) = adv_cap_pct * trailing 20d mean amount.
+        md.amount is in 1000-CNY units."""
+        if self.adv_cap_pct is None:
+            return None
+        lo = max(0, t - window)
+        window_amt = md.amount[lo:t, j]
+        valid = window_amt[~np.isnan(window_amt)]
+        if valid.size == 0:
+            return None
+        return float(valid.mean() * 1000.0 * self.adv_cap_pct)
 
     def _try_fill(self, order: Order, md: MarketData, t: int, date: dt.date) -> bool:
         j = md.code_pos.get(order.code)
@@ -142,11 +187,28 @@ class Broker:
                 ):
                     return True  # entry condition broken: cancel, don't chase
             if not np.isnan(up) and open_px >= up - EPS:
-                return False  # opens at limit-up: unbuyable (one-word board), retry
-            fill_px = open_px * (1 + self.slippage)
-            if not np.isnan(up):
-                fill_px = min(fill_px, up)
-            lots = int(min(order.value, self.cash) // (LOT * fill_px))
+                if not self._board_opened(t, j):
+                    # sealed all day: unbuyable, retry (one-word board)
+                    if order.block_px is None:
+                        order.block_px, order.block_reason = float(up), "sealed_board"
+                    return False
+                # board broke intraday: a queued order fills at the limit price
+                fill_px = float(up)
+            else:
+                fill_px = open_px * (1 + self.slippage)
+                if not np.isnan(up):
+                    fill_px = min(fill_px, up)
+            budget = min(order.value, self.cash)
+            cap = self._adv_cap(md, t, j)
+            if cap is not None and budget > cap:
+                if cap < LOT * fill_px:
+                    self.nonexec.append({
+                        "date": date, "code": order.code, "side": "buy",
+                        "reason": "adv_cap", "value": float(order.value or 0.0),
+                    })
+                    return True  # even one lot exceeds the participation cap: drop
+                budget = cap
+            lots = int(budget // (LOT * fill_px))
             if lots <= 0:
                 self.skipped.append(f"{date} {order.code}: 1 lot > budget (price {fill_px:.2f})")
                 return True  # can't ever afford: drop
@@ -180,13 +242,18 @@ class Broker:
         if pos is None or pos.qty == 0:
             return True
         if not np.isnan(dn) and open_px <= dn + EPS:
-            return False  # opens at limit-down: unsellable, retry
+            if not self._board_opened(t, j):
+                if order.block_px is None:
+                    order.block_px, order.block_reason = float(dn), "sealed_board_down"
+                return False  # sealed limit-down all day: unsellable, retry
+            fill_px = float(dn)  # board broke: queued sell fills at the limit price
+        else:
+            fill_px = open_px * (1 - self.slippage)
+            if not np.isnan(dn):
+                fill_px = max(fill_px, dn)
         qty = min(order.qty or pos.qty, pos.sellable)
         if qty <= 0:
             return False  # T+1: nothing sellable yet, retry tomorrow
-        fill_px = open_px * (1 - self.slippage)
-        if not np.isnan(dn):
-            fill_px = max(fill_px, dn)
         notional = qty * fill_px
         fees = sell_fees(notional, date, self.cost_cfg)
         realized = (fill_px - pos.avg_cost) * qty - fees
@@ -219,5 +286,13 @@ class Broker:
     def submit(self, orders: list[Order]) -> None:
         self.pending.extend(orders)
 
-    def cancel_all_pending(self) -> None:
+    def cancel_all_pending(self, md: MarketData | None = None, t: int | None = None) -> None:
+        """Drop all pending orders. With (md, t) supplied, orders that had been
+        limit-blocked are recorded in the non-execution log first — a weekly
+        rebalance cancels its predecessors, which would otherwise hide every
+        sealed-board miss from the accounting."""
+        if md is not None and t is not None:
+            for order in self.pending:
+                if order.block_px is not None:
+                    self._record_expiry(order, md, t, md.dates[t])
         self.pending.clear()

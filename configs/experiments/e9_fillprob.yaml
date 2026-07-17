@@ -1,0 +1,9 @@
+# E9 (roadmap 2c): tradable-return label. T+1 one-word limit-up entries
+# (limit_list_d: limit U, sealed by 09:31, open_times 0 — 11.7% of limit-ups,
+# ~11.5k samples since 2020) are unbuyable for a T+1 entrant, so their excess
+# return is zeroed before ranking: the model stops learning to chase sealed
+# boards it can never own. Related archived lead: rank_clipped (flat) collapsed
+# the same runners into ties statistically; this flags them causally instead.
+# Adoption gate: paired cap@10 diff vs production scores, NW t >= 2 AND >= +0.08pp/10d.
+label:
+  kind: rank_fillprob
