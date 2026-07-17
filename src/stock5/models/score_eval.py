@@ -101,6 +101,27 @@ def _by_year(daily: pl.DataFrame, col: str) -> dict[str, float]:
     return {str(y): round(float(v), 4) for y, v in out.iter_rows()}
 
 
+def _regime_tiers() -> pl.DataFrame | None:
+    """(trade_date, tier) from the regime model, or None if not built yet."""
+    from stock5.regime import load_regime
+
+    try:
+        return load_regime().select("trade_date", "tier")
+    except FileNotFoundError:
+        return None
+
+
+def _by_regime(daily: pl.DataFrame, col: str, tiers: pl.DataFrame) -> dict[str, float]:
+    """Mean of a daily series per regime tier (mirrors _by_year; keyed '0.5'..'1.0')."""
+    out = (
+        daily.join(tiers, on="trade_date", how="inner")
+        .group_by("tier")
+        .agg(v=pl.col(col).mean(), n=pl.len())
+        .sort("tier")
+    )
+    return {f"{t:.1f}": round(float(v), 4) for t, v, n in out.iter_rows() if n >= 30}
+
+
 def _churn(j: pl.DataFrame, k: int) -> float:
     """Mean Jaccard overlap of consecutive ~weekly top-k sets (higher = stabler)."""
     dates = sorted(j["trade_date"].unique().to_list())[::CHURN_STRIDE]
@@ -156,6 +177,7 @@ def evaluate_scores(
         "horizons": {},
     }
 
+    tiers = _regime_tiers()
     for h in HORIZONS:
         ic = _daily_ic(j, h)
         ics = ic["ic"].to_numpy()
@@ -176,6 +198,8 @@ def evaluate_scores(
             "top_sep_pp": round(top_sep, 4),
             "capture": {},
         }
+        if tiers is not None:
+            entry["ic_by_regime"] = _by_regime(ic, "ic", tiers)
         for k in TOP_KS:
             cap = _daily_capture(j, h, k)
             entry["capture"][str(k)] = {
@@ -183,6 +207,8 @@ def evaluate_scores(
                 "nw_t": round(nw_tstat(cap["cap"].to_numpy(), h), 2),
                 "by_year": _by_year(cap, "cap"),
             }
+            if tiers is not None:
+                entry["capture"][str(k)]["by_regime"] = _by_regime(cap, "cap", tiers)
         report["horizons"][str(h)] = entry
 
     report["churn"] = {f"top{k}_jaccard": round(_churn(j, k), 3) for k in (10, 50)}
@@ -231,6 +257,12 @@ def _fmt_report(r: dict) -> str:
     if yr:
         lines.append(
             "  cap@10 10d by year: " + " | ".join(f"{y} {v:+.2f}" for y, v in yr.items())
+        )
+    reg = r["horizons"].get("10", {}).get("capture", {}).get("10", {}).get("by_regime", {})
+    if reg:
+        lines.append(
+            "  cap@10 10d by regime tier: "
+            + " | ".join(f"{t} {v:+.2f}" for t, v in reg.items())
         )
     return "\n".join(lines)
 

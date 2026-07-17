@@ -29,6 +29,63 @@ from stock5.factors.spec import load_library
 from stock5.utils import db
 
 HORIZONS = (1, 5, 10, 20)
+REGIME_SLICE_HORIZONS = (10, 20)   # gate horizons only — keeps eval_metrics compact
+REGIME_MIN_DATES = 30              # skip tier slices with fewer IC observations
+
+
+def decay_metrics(metrics: dict) -> dict:
+    """IC term-structure summary from the multi-horizon RankICs.
+
+    peak_h      — horizon with the largest |RankIC|
+    half_life_h — first horizon after the peak where |RankIC| falls to half the
+                  peak level (linear interpolation between measured horizons);
+                  absent if |IC| never halves within the measured range
+    reversal_h  — first measured horizon after the peak where the IC sign flips;
+                  absent if the sign never flips
+    """
+    pts = [
+        (h, metrics[f"rankic_{h}"]) for h in HORIZONS
+        if f"rankic_{h}" in metrics and metrics[f"rankic_{h}"] == metrics[f"rankic_{h}"]
+    ]
+    if len(pts) < 2:
+        return {}
+    hs = np.array([p[0] for p in pts], dtype=float)
+    ics = np.array([p[1] for p in pts], dtype=float)
+    k = int(np.argmax(np.abs(ics)))
+    out: dict = {"peak_h": float(hs[k]), "peak_ic": float(ics[k])}
+    half = abs(ics[k]) / 2.0
+    for i in range(k + 1, len(pts)):
+        if abs(ics[i]) <= half:
+            prev_v, cur_v = abs(ics[i - 1]), abs(ics[i])
+            frac = (prev_v - half) / max(prev_v - cur_v, 1e-12)
+            out["half_life_h"] = float(hs[i - 1] + frac * (hs[i] - hs[i - 1]))
+            break
+    for i in range(k + 1, len(pts)):
+        if ics[i] != 0 and np.sign(ics[i]) != np.sign(ics[k]):
+            out["reversal_h"] = float(hs[i])
+            break
+    return out
+
+
+def regime_slices(ics: pl.DataFrame, regime: pl.DataFrame, horizon: int) -> dict:
+    """Mean RankIC per regime tier -> {'rankic_<h>_tier<int(tier*100)>': ic}."""
+    j = ics.join(regime.select("trade_date", "tier"), on="trade_date", how="inner")
+    out = {}
+    for (tier,), g in j.group_by("tier"):
+        arr = g["ic"].to_numpy()
+        if arr.size >= REGIME_MIN_DATES:
+            out[f"rankic_{horizon}_tier{int(round(tier * 100))}"] = float(np.nanmean(arr))
+    return out
+
+
+def _load_regime_or_none() -> pl.DataFrame | None:
+    from stock5.regime import load_regime
+
+    try:
+        return load_regime()
+    except FileNotFoundError:
+        logger.warning("regime.parquet missing — per-regime IC slices skipped (run `stock5 regime`)")
+        return None
 
 
 def _rank_ic_by_date(joined: pl.DataFrame, horizon: int) -> pl.DataFrame:
@@ -49,7 +106,10 @@ def _rank_ic_by_date(joined: pl.DataFrame, horizon: int) -> pl.DataFrame:
 
 
 def evaluate_factor(
-    name: str, labels: pl.DataFrame | None = None, trailing_days: int = 365
+    name: str,
+    labels: pl.DataFrame | None = None,
+    trailing_days: int = 365,
+    regime: pl.DataFrame | None = None,
 ) -> dict:
     fac = load_factor(name, std=True)
     labels = labels if labels is not None else load_labels()
@@ -72,9 +132,12 @@ def evaluate_factor(
             metrics[f"rankic_{h}_12m"] = float(np.nanmean(tail))
             tstd = float(np.nanstd(tail))
             metrics[f"icir_{h}_12m"] = float(np.nanmean(tail) / tstd) if tstd > 0 else 0.0
+        if regime is not None and h in REGIME_SLICE_HORIZONS:
+            metrics.update(regime_slices(ics, regime, h))
     # annualized ICIR on 10d horizon (sqrt(24) ~ non-overlapping periods/yr)
     if "icir_10" in metrics:
         metrics["icir_10_ann"] = metrics["icir_10"] * np.sqrt(24)
+    metrics.update(decay_metrics(metrics))
 
     # coverage: factor rows / label rows per date
     cov = (
@@ -284,10 +347,11 @@ def evaluate_cli(name: str | None = None, all_: bool = False) -> None:
     retire_cfg = load_yaml("factors").get("gate", {}).get("retire") or {}
     trailing = int(retire_cfg.get("trailing_days", 365))
     names = list(registry) if all_ or not name else [name]
+    regime = _load_regime_or_none()
     results = []
     for i, n in enumerate(names, 1):
         try:
-            m = evaluate_factor(n, labels, trailing_days=trailing)
+            m = evaluate_factor(n, labels, trailing_days=trailing, regime=regime)
             results.append(m)
             logger.info(
                 f"[{i}/{len(names)}] {n}: RankIC10={m.get('rankic_10', float('nan')):+.3f} "
@@ -308,6 +372,42 @@ def evaluate_cli(name: str | None = None, all_: bool = False) -> None:
         logger.info(f"accepted {n_acc}/{len(df)} factors ({n_ret} retired) -> {out}")
 
 
+def _identity_tooltip(spec) -> str:
+    if spec is None or not spec.has_identity_card:
+        return ""
+    return (
+        f"机制: {spec.hypothesis}&#10;数据: {', '.join(spec.data_sources)}&#10;"
+        f"预期周期: {spec.expected_horizon}&#10;失效条件: {spec.failure_conditions}"
+    )
+
+
+def _decay_cells(r: dict) -> tuple[str, str]:
+    """-> (peak, half-life/reversal) display cells for the dashboard."""
+    if r.get("peak_h") is None:
+        return "—", "—"
+    peak = f"{r['peak_h']:.0f}d"
+    hl = f"{r['half_life_h']:.0f}d" if r.get("half_life_h") is not None else f"&gt;{max(HORIZONS)}d"
+    rev = f"↩{r['reversal_h']:.0f}" if r.get("reversal_h") is not None else "—"
+    return peak, f"{hl}/{rev}"
+
+
+def _regime_cell(r: dict) -> str:
+    """IC10 per regime tier, ×100, weakest→strongest (0.5/0.7/0.9/1.0)."""
+    vals = [r.get(f"rankic_10_tier{t}") for t in (50, 70, 90, 100)]
+    if all(v is None for v in vals):
+        return "—"
+    return "/".join("·" if v is None else f"{v * 100:+.1f}" for v in vals)
+
+
+_SORT_JS = """document.querySelectorAll('th').forEach((th,i)=>{th.style.cursor='pointer';
+th.onclick=()=>{const tb=th.closest('table').tBodies[0];const rows=[...tb.rows];
+const asc=th.dataset.asc!=='1';th.dataset.asc=asc?'1':'0';
+rows.sort((a,b)=>{const x=a.cells[i].innerText,y=b.cells[i].innerText;
+const nx=parseFloat(x.replace(/[^\\d.+-]/g,'')),ny=parseFloat(y.replace(/[^\\d.+-]/g,''));
+const c=(isNaN(nx)||isNaN(ny))?x.localeCompare(y):nx-ny;return asc?c:-c;});
+rows.forEach(r=>tb.appendChild(r));};});"""
+
+
 def _render_dashboard(df: pl.DataFrame, out_path) -> None:
     registry = load_library()
     rows = []
@@ -316,22 +416,27 @@ def _render_dashboard(df: pl.DataFrame, out_path) -> None:
         badge = {"accepted": "✅", "redundant": "♻️", "candidate": "—",
                  "retired": "🛑"}.get(r["status"], "?")
         decay = f"⚠️×{r['consec_fail']}" if r.get("decayed") else "—"
+        card = _identity_tooltip(spec)
+        name_cell = f'<span title="{card}">📇{r["name"]}</span>' if card else r["name"]
+        peak, hl = _decay_cells(r)
         rows.append(
-            f"<tr><td>{badge}</td><td>{r['name']}</td><td>{spec.category if spec else ''}</td>"
+            f"<tr><td>{badge}</td><td>{name_cell}</td><td>{spec.category if spec else ''}</td>"
             f"<td>{spec.description_zh if spec else ''}</td>"
             f"<td>{r.get('accepted_horizon') or '—'}</td>"
+            f"<td>{peak}</td><td>{hl}</td>"
             f"<td>{r.get('rankic_10') or 0:+.3f}</td><td>{r.get('icir_10') or 0:+.2f}</td>"
             f"<td>{r.get('rankic_20') or 0:+.3f}</td><td>{r.get('icir_20') or 0:+.2f}</td>"
             f"<td>{r.get('rankic_10_12m') or 0:+.3f}</td>"
             f"<td>{r.get('rankic_20_12m') or 0:+.3f}</td>"
             f"<td>{decay}</td>"
+            f"<td>{_regime_cell(r)}</td>"
             f"<td>{(r.get('q5_minus_q1_10d') or 0) * 100:+.2f}%</td>"
             f"<td>{r.get('monotonicity') or 0:+.2f}</td>"
             f"<td>{r.get('coverage') or 0:.0%}</td></tr>"
         )
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <title>因子库评估看板</title><style>
-body{{font-family:'Noto Sans SC',sans-serif;max-width:1400px;margin:24px auto;padding:0 12px}}
+body{{font-family:'Noto Sans SC',sans-serif;max-width:1600px;margin:24px auto;padding:0 12px}}
 table{{border-collapse:collapse;width:100%;font-size:13px}}
 th,td{{padding:6px 8px;border-bottom:1px solid #e9ecef;text-align:right}}
 td:nth-child(-n+4),th:nth-child(-n+4){{text-align:left}}
@@ -340,10 +445,15 @@ th{{background:#f8f9fa;position:sticky;top:0}}
 <h1>因子库评估看板</h1>
 <p>评估区间：2018 →（多周期准入：10日或20日 RankIC 达标）｜ ✅ 已入选 ♻️ 冗余（与更强因子相关&gt;0.7）
 🛑 已退役（近1年IC持续衰减） — 未达标｜衰减列 ⚠️×N = 连续 N 次月评未过近1年IC检查</p>
+<p>📇 = 有因子身份证（悬停因子名查看机制/数据/预期周期/失效条件）｜峰值 = |IC|最大的持有期，
+半衰/反转 = 峰值后|IC|降至一半的持有期 / IC变号的持有期｜分市态IC10×100 按市场状态档
+（0.5弱→1.0强，来自regime模型）切片｜点击表头排序（如按峰值周期分组）</p>
 <table><thead><tr><th>状态</th><th>因子</th><th>类别</th><th>说明</th><th>入选周期</th>
+<th>峰值</th><th>半衰/反转</th>
 <th>RankIC10</th><th>ICIR10</th><th>RankIC20</th><th>ICIR20</th>
-<th>IC10近1年</th><th>IC20近1年</th><th>衰减</th>
+<th>IC10近1年</th><th>IC20近1年</th><th>衰减</th><th>分市态IC10×100</th>
 <th>Q5-Q1(10日)</th><th>单调性</th><th>覆盖率</th></tr></thead><tbody>{"".join(rows)}</tbody></table>
+<script>{_SORT_JS}</script>
 </body></html>"""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")

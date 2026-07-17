@@ -1,4 +1,12 @@
-"""Factor definition and registry."""
+"""Factor definition and registry.
+
+Identity card (factor-innovation roadmap 1c): every NEW factor registration must
+fill the four identity-card fields — `hypothesis` (economic mechanism, zh),
+`data_sources` (lake tables/columns), `expected_horizon` (e.g. "10-20d"), and
+`failure_conditions` (when the factor is expected to stop working, zh). They are
+rendered in the factor dashboard and enforced for pinned production factors by
+tests/unit/test_identity_cards.py. Pre-2026-07 zoo factors are being backfilled.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +30,16 @@ class FactorSpec:
     neutralize: bool = True
     min_start: dt.date | None = None             # earliest date the inputs exist
     source: str = "seed"
+    # --- identity card (mandatory for new registrations) ---
+    hypothesis: str = ""                         # economic mechanism, zh
+    data_sources: tuple[str, ...] = ()           # lake tables / columns used
+    expected_horizon: str = ""                   # e.g. "1-5d", "10-20d", "1-3m"
+    failure_conditions: str = ""                 # regimes/conditions where it should fail, zh
+
+    @property
+    def has_identity_card(self) -> bool:
+        return bool(self.hypothesis and self.data_sources and self.expected_horizon
+                    and self.failure_conditions)
 
 
 FACTOR_REGISTRY: dict[str, FactorSpec] = {}
@@ -35,6 +53,10 @@ def register_factor(
     neutralize: bool = True,
     min_start: dt.date | None = None,
     source: str = "seed",
+    hypothesis: str = "",
+    data_sources: tuple[str, ...] = (),
+    expected_horizon: str = "",
+    failure_conditions: str = "",
 ):
     def deco(fn: Callable) -> Callable:
         if name in FACTOR_REGISTRY:
@@ -42,6 +64,8 @@ def register_factor(
         FACTOR_REGISTRY[name] = FactorSpec(
             name=name, category=category, fn=fn, description_zh=description_zh,
             lookback=lookback, neutralize=neutralize, min_start=min_start, source=source,
+            hypothesis=hypothesis, data_sources=tuple(data_sources),
+            expected_horizon=expected_horizon, failure_conditions=failure_conditions,
         )
         return fn
 

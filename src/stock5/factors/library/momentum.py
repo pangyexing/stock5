@@ -28,7 +28,13 @@ def sharpe_mom_60(p):
     return ops.div_protected(ops.ts_mean(r, 60), ops.ts_std(r, 60))
 
 
-@register_factor("exp_mom_60", "momentum", "60日指数衰减动量", lookback=65)
+@register_factor(
+    "exp_mom_60", "momentum", "60日指数衰减动量", lookback=65,
+    hypothesis="经典动量假设信息扩散渐进；A股实证IC为负（拥挤反转主导），模型实际利用其反向信息",
+    data_sources=("daily.pct_chg",),
+    expected_horizon="10-60d（实证反向）",
+    failure_conditions="趋势牛市中动量转正、反向利用失效；风格切换点两头挨打",
+)
 def exp_mom_60(p):
     return ops.decay_linear(p.matrix("ret_1"), 60)
 

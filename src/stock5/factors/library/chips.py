@@ -23,7 +23,13 @@ def chip_gap(p):
     return ops.div_protected(p.matrix("close"), p.matrix("cost_50pct")) - 1.0
 
 
-@register_factor("chip_conc", "chips", "筹码集中度（分布宽度取负）", lookback=1, min_start=MS)
+@register_factor(
+    "chip_conc", "chips", "筹码集中度（分布宽度取负）", lookback=1, min_start=MS,
+    hypothesis="持仓成本分布窄=筹码换手充分、抛压一致性低，上行阻力小",
+    data_sources=("cyq_perf.cost_15pct", "cyq_perf.cost_50pct", "cyq_perf.cost_85pct"),
+    expected_horizon="10-20d",
+    failure_conditions="高位集中=拥挤持仓反成风险；已被标记IC衰减（2026-07 consec_fail=1）",
+)
 def chip_conc(p):
     width = p.matrix("cost_85pct") - p.matrix("cost_15pct")
     return -ops.div_protected(width, p.matrix("cost_50pct"))

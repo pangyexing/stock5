@@ -11,19 +11,37 @@ def turn_20(p):
     return -ops.ts_mean(p.matrix("turnover_rate_f"), 20)
 
 
-@register_factor("turn_bias", "liquidity", "换手率短长期比（取负）", lookback=125)
+@register_factor(
+    "turn_bias", "liquidity", "换手率短长期比（取负）", lookback=125,
+    hypothesis="近期换手相对自身长期水平抬升=关注度与交易拥挤上升，A股高关注个股随后系统性跑输（非流动性溢价+散户追高过度反应）",
+    data_sources=("daily_basic.turnover_rate_f",),
+    expected_horizon="10-20d",
+    failure_conditions="强趋势/题材牛市中放量上涨可持续，因子反向；全市场成交活跃度骤变期失真",
+)
 def turn_bias(p):
     to = p.matrix("turnover_rate_f")
     return -(ops.div_protected(ops.ts_mean(to, 20), ops.ts_mean(to, 120)) - 1.0)
 
 
-@register_factor("amihud_20", "liquidity", "Amihud非流动性（20日）", lookback=25)
+@register_factor(
+    "amihud_20", "liquidity", "Amihud非流动性（20日）", lookback=25,
+    hypothesis="单位成交额撬动的价格变动越大，流动性越差，持有人要求非流动性溢价补偿→未来收益更高",
+    data_sources=("daily.pct_chg", "daily.amount"),
+    expected_horizon="10-20d",
+    failure_conditions="流动性危机/微盘股踩踏期（如2024-01）低流动股折价加深；与小市值暴露高度重叠",
+)
 def amihud_20(p):
     illiq = ops.div_protected(np.abs(p.matrix("ret_1")), p.matrix("amount"))
     return ops.ts_mean(illiq, 20) * 1e6
 
 
-@register_factor("ln_amount_20", "liquidity", "20日成交额对数（取负）", lookback=25)
+@register_factor(
+    "ln_amount_20", "liquidity", "20日成交额对数（取负）", lookback=25,
+    hypothesis="成交额规模是关注度与机构覆盖的代理，低成交额冷门股具有非流动性/低关注溢价",
+    data_sources=("daily.amount",),
+    expected_horizon="10-20d",
+    failure_conditions="与小市值高度相关——微盘股崩塌期大幅回撤；题材牛市中热门放量股持续领涨",
+)
 def ln_amount_20(p):
     with np.errstate(all="ignore"):
         return -np.log(ops.ts_mean(p.matrix("amount"), 20))
@@ -34,7 +52,13 @@ def volume_ratio_5(p):
     return -ops.ts_mean(p.matrix("volume_ratio"), 5)
 
 
-@register_factor("turn_std_20", "liquidity", "20日换手率波动（取负）", lookback=25)
+@register_factor(
+    "turn_std_20", "liquidity", "20日换手率波动（取负）", lookback=25,
+    hypothesis="换手率波动大=投机资金进出、筹码结构不稳，散户博弈定价偏高；稳定换手代表持仓结构稳定→未来收益更好",
+    data_sources=("daily_basic.turnover_rate_f",),
+    expected_horizon="10-20d",
+    failure_conditions="普涨行情中高换手波动股（高beta）领涨；业绩/重组公告的正常放量被误伤",
+)
 def turn_std_20(p):
     return -ops.ts_std(p.matrix("turnover_rate_f"), 20)
 

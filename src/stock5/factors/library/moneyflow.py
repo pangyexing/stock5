@@ -4,12 +4,24 @@ from stock5.factors import ops
 from stock5.factors.spec import register_factor
 
 
-@register_factor("mf_net_ratio_5", "moneyflow", "5日净流入/流通市值", lookback=10)
+@register_factor(
+    "mf_net_ratio_5", "moneyflow", "5日净流入/流通市值", lookback=10,
+    hypothesis="主动性买卖单差额代表真实资金意愿，短期持续净流入的股票惯性走强",
+    data_sources=("moneyflow.net_mf_amount", "daily_basic.circ_mv"),
+    expected_horizon="5-10d",
+    failure_conditions="拆单/对倒使大小单分类失真（量化占比上升后加剧）；风格急切换期资金流反转",
+)
 def mf_net_ratio_5(p):
     return ops.div_protected(ops.ts_sum(p.matrix("net_mf_amount"), 5), p.matrix("circ_mv"))
 
 
-@register_factor("mf_net_ratio_20", "moneyflow", "20日净流入/流通市值", lookback=25)
+@register_factor(
+    "mf_net_ratio_20", "moneyflow", "20日净流入/流通市值", lookback=25,
+    hypothesis="月度尺度的资金持续净流入代表机构建仓/信息优势资金介入，价格随后跟随",
+    data_sources=("moneyflow.net_mf_amount", "daily_basic.circ_mv"),
+    expected_horizon="10-20d",
+    failure_conditions="同mf_net_ratio_5；长窗口在事件驱动脉冲后钝化",
+)
 def mf_net_ratio_20(p):
     return ops.div_protected(ops.ts_sum(p.matrix("net_mf_amount"), 20), p.matrix("circ_mv"))
 
