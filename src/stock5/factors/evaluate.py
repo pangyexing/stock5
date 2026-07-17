@@ -1,9 +1,22 @@
 """Factor evaluation: RankIC / ICIR / decay / quintile portfolios / correlation,
-acceptance gate, and HTML dashboard."""
+acceptance gate (multi-horizon entry + trailing-IC retirement), HTML dashboard.
+
+Status lifecycle (q5_factor_meta.status):
+    candidate -> accepted | redundant     fresh pass of the entry gate at any
+                                          configured horizon (10d or 20d)
+    accepted/redundant -> retired         trailing-12m |RankIC| below
+                                          ic_frac * bar on every accepted
+                                          horizon for consec_evals spaced evals
+Zoo members (accepted/redundant) are grandfathered past the full-sample entry
+gate — they exit only through retirement. `retired` is sticky; revival is a
+manual `UPDATE q5_factor_meta SET status='candidate', consec_fail=0 WHERE ...`.
+"""
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+from typing import Callable
 
 import numpy as np
 import polars as pl
@@ -35,12 +48,15 @@ def _rank_ic_by_date(joined: pl.DataFrame, horizon: int) -> pl.DataFrame:
     )
 
 
-def evaluate_factor(name: str, labels: pl.DataFrame | None = None) -> dict:
+def evaluate_factor(
+    name: str, labels: pl.DataFrame | None = None, trailing_days: int = 365
+) -> dict:
     fac = load_factor(name, std=True)
     labels = labels if labels is not None else load_labels()
     joined = fac.join(labels, on=["trade_date", "ts_code"], how="inner")
 
     metrics: dict = {"name": name}
+    asof = joined["trade_date"].max() if not joined.is_empty() else None
     for h in HORIZONS:
         ics = _rank_ic_by_date(joined, h)
         if ics.is_empty():
@@ -49,6 +65,13 @@ def evaluate_factor(name: str, labels: pl.DataFrame | None = None) -> dict:
         metrics[f"rankic_{h}"] = float(np.nanmean(arr))
         std = float(np.nanstd(arr))
         metrics[f"icir_{h}"] = float(np.nanmean(arr) / std) if std > 0 else 0.0
+        # trailing window (~12m) feeds the retirement check
+        cut = asof - dt.timedelta(days=trailing_days)
+        tail = ics.filter(pl.col("trade_date") >= cut)["ic"].to_numpy()
+        if tail.size:
+            metrics[f"rankic_{h}_12m"] = float(np.nanmean(tail))
+            tstd = float(np.nanstd(tail))
+            metrics[f"icir_{h}_12m"] = float(np.nanmean(tail) / tstd) if tstd > 0 else 0.0
     # annualized ICIR on 10d horizon (sqrt(24) ~ non-overlapping periods/yr)
     if "icir_10" in metrics:
         metrics["icir_10_ann"] = metrics["icir_10"] * np.sqrt(24)
@@ -111,29 +134,90 @@ def zoo_correlation(names: list[str], sample_every: int = 10) -> pl.DataFrame:
     return merged
 
 
-def gate_and_persist(all_metrics: list[dict]) -> pl.DataFrame:
-    """Apply acceptance gate incl. redundancy check; persist status to q5_factor_meta."""
-    cfg = load_yaml("factors").get("gate", {})
-    min_ic = cfg.get("min_abs_rankic_10", 0.02)
-    min_icir = cfg.get("min_icir_10", 0.30)
-    max_corr = cfg.get("max_corr_vs_zoo", 0.70)
-    min_cov = cfg.get("min_coverage", 0.50)
+def _parse_horizons(val: str | None) -> list[int]:
+    return [int(x) for x in str(val).split(",") if x] if val else []
 
-    df = pl.DataFrame(all_metrics)
-    df = df.with_columns(
-        ic_ok=pl.col("rankic_10").abs() >= min_ic,
-        icir_ok=(pl.col("icir_10").abs() >= min_icir) if "icir_10" in df.columns else pl.lit(False),
-        cov_ok=pl.col("coverage") >= min_cov,
-    ).with_columns(passed=pl.col("ic_ok") & pl.col("icir_ok") & pl.col("cov_ok"))
 
-    # redundancy: greedy keep in |rankic_10| order
-    candidates = (
-        df.filter(pl.col("passed")).sort(pl.col("rankic_10").abs(), descending=True)["name"].to_list()
-    )
+def apply_gate(
+    all_metrics: list[dict],
+    prev: dict[str, dict],
+    cfg: dict,
+    asof: dt.date,
+    corr_provider: Callable[[list[str]], pl.DataFrame],
+) -> pl.DataFrame:
+    """Pure gate logic (no DB / parquet): entry at any configured horizon,
+    grandfathering for zoo members, trailing-IC retirement with hysteresis,
+    and the greedy redundancy pass.
+
+    prev: per-name {status, accepted_horizon, consec_fail, last_fail_date}
+    corr_provider: names -> wide frame of std values (production: zoo_correlation)
+    """
+    horizons_cfg = {int(k): dict(v) for k, v in (cfg.get("horizons") or {}).items()}
+    min_cov = float(cfg.get("min_coverage", 0.50))
+    max_corr = float(cfg.get("max_corr_vs_zoo", 0.70))
+    retire = cfg.get("retire") or {}
+    ic_frac = float(retire.get("ic_frac", 0.50))
+    consec_evals = int(retire.get("consec_evals", 2))
+    min_gap = int(retire.get("min_days_between_evals", 20))
+
+    rows = []
+    for m in all_metrics:
+        name = m["name"]
+        p = prev.get(name) or {}
+        prev_status = p.get("status") or "candidate"
+        in_zoo = prev_status in ("accepted", "redundant")
+
+        fresh = [
+            h for h, thr in horizons_cfg.items()
+            if abs(m.get(f"rankic_{h}") or 0.0) >= float(thr["min_abs_rankic"])
+            and abs(m.get(f"icir_{h}") or 0.0) >= float(thr["min_icir"])
+        ]
+        cov_ok = (m.get("coverage") or 0.0) >= min_cov
+        fresh_pass = bool(fresh) and cov_ok
+
+        # retirement bookkeeping (zoo members only)
+        consec_fail = int(p.get("consec_fail") or 0)
+        last_fail = p.get("last_fail_date")
+        decayed = False
+        if in_zoo:
+            check_h = _parse_horizons(p.get("accepted_horizon")) or fresh or [10]
+            trailing_ok = any(
+                h in horizons_cfg
+                and abs(m.get(f"rankic_{h}_12m") or 0.0)
+                >= ic_frac * float(horizons_cfg[h]["min_abs_rankic"])
+                for h in check_h
+            )
+            decayed = not trailing_ok
+            if trailing_ok:
+                consec_fail, last_fail = 0, None
+            elif last_fail is None or (asof - last_fail).days >= min_gap:
+                consec_fail, last_fail = consec_fail + 1, asof
+
+        retired = prev_status == "retired" or (in_zoo and consec_fail >= consec_evals)
+        eligible = (fresh_pass or in_zoo) and not retired
+
+        # threshold-normalized strength: 20d factors compete fairly with 10d ones
+        strength = max(
+            (abs(m.get(f"rankic_{h}") or 0.0) / float(thr["min_abs_rankic"])
+             for h, thr in horizons_cfg.items()),
+            default=0.0,
+        )
+        acc_h = ",".join(str(h) for h in sorted(fresh)) if fresh else (
+            p.get("accepted_horizon") or None
+        )
+        rows.append({
+            "name": name, "eligible": eligible, "retired": retired,
+            "fresh_pass": fresh_pass, "decayed": decayed, "strength": strength,
+            "accepted_horizon": acc_h, "consec_fail": consec_fail,
+            "last_fail_date": last_fail,
+        })
+
+    # redundancy: greedy keep in threshold-normalized strength order
+    order = [r["name"] for r in sorted(rows, key=lambda r: -r["strength"]) if r["eligible"]]
     kept: list[str] = []
-    if candidates:
-        merged = zoo_correlation(candidates)
-        for n in candidates:
+    if order:
+        merged = corr_provider(order)
+        for n in order:
             redundant = False
             for k in kept:
                 sub = merged.drop_nulls([n, k])
@@ -145,19 +229,51 @@ def gate_and_persist(all_metrics: list[dict]) -> pl.DataFrame:
             if not redundant:
                 kept.append(n)
 
-    df = df.with_columns(
-        status=pl.when(pl.col("name").is_in(kept))
-        .then(pl.lit("accepted"))
-        .when(pl.col("passed"))
-        .then(pl.lit("redundant"))
-        .otherwise(pl.lit("candidate"))
-    )
+    for r in rows:
+        if r["retired"]:
+            r["status"] = "retired"
+        elif r["name"] in kept:
+            r["status"] = "accepted"
+        elif r["eligible"]:
+            r["status"] = "redundant"
+        else:
+            r["status"] = "candidate"
+        if r["status"] == "candidate":
+            r["accepted_horizon"] = None
+
+    status_df = pl.DataFrame(
+        rows,
+        schema_overrides={"accepted_horizon": pl.Utf8, "last_fail_date": pl.Date},
+    ).drop("retired")
+    return pl.DataFrame(all_metrics).join(status_df, on="name", how="left")
+
+
+def gate_and_persist(all_metrics: list[dict], asof: dt.date | None = None) -> pl.DataFrame:
+    """Load previous statuses, apply the gate, persist to q5_factor_meta."""
+    cfg = load_yaml("factors").get("gate", {})
+    if asof is None:
+        asof = load_labels()["trade_date"].max()
+    prev = {
+        r[0]: {"status": r[1], "accepted_horizon": r[2],
+               "consec_fail": r[3], "last_fail_date": r[4]}
+        for r in db.fetch_all(
+            "SELECT name, status, accepted_horizon, consec_fail, last_fail_date "
+            "FROM q5_factor_meta"
+        )
+    }
+    df = apply_gate(all_metrics, prev, cfg, asof, zoo_correlation)
+    skip = {"name", "status", "accepted_horizon", "last_fail_date", "consec_fail"}
     for row in df.iter_rows(named=True):
+        metrics_json = json.dumps({
+            k: v for k, v in row.items()
+            if k not in skip and isinstance(v, (int, float)) and v == v
+        })
         db.execute(
-            "UPDATE q5_factor_meta SET status = %s, eval_metrics = %s, updated_at = now() "
-            "WHERE name = %s",
-            (row["status"], json.dumps({k: v for k, v in row.items()
-                                        if isinstance(v, (int, float)) and v == v}), row["name"]),
+            "UPDATE q5_factor_meta SET status = %s, eval_metrics = %s, "
+            "accepted_horizon = %s, consec_fail = %s, last_fail_date = %s, "
+            "updated_at = now() WHERE name = %s",
+            (row["status"], metrics_json, row["accepted_horizon"],
+             row["consec_fail"], row["last_fail_date"], row["name"]),
         )
     return df
 
@@ -165,56 +281,69 @@ def gate_and_persist(all_metrics: list[dict]) -> pl.DataFrame:
 def evaluate_cli(name: str | None = None, all_: bool = False) -> None:
     registry = load_library()
     labels = load_labels()
+    retire_cfg = load_yaml("factors").get("gate", {}).get("retire") or {}
+    trailing = int(retire_cfg.get("trailing_days", 365))
     names = list(registry) if all_ or not name else [name]
     results = []
     for i, n in enumerate(names, 1):
         try:
-            m = evaluate_factor(n, labels)
+            m = evaluate_factor(n, labels, trailing_days=trailing)
             results.append(m)
             logger.info(
                 f"[{i}/{len(names)}] {n}: RankIC10={m.get('rankic_10', float('nan')):+.3f} "
-                f"ICIR10={m.get('icir_10', float('nan')):+.2f} cov={m.get('coverage', 0):.0%}"
+                f"ICIR10={m.get('icir_10', float('nan')):+.2f} "
+                f"RankIC20={m.get('rankic_20', float('nan')):+.3f} "
+                f"cov={m.get('coverage', 0):.0%}"
             )
         except FileNotFoundError:
             logger.warning(f"{n}: not computed yet")
         except Exception as e:
             logger.error(f"{n}: eval failed: {e}")
     if all_ and results:
-        df = gate_and_persist(results)
+        df = gate_and_persist(results, asof=labels["trade_date"].max())
         out = get_base_config().paths.reports / "factor_zoo.html"
         _render_dashboard(df, out)
         n_acc = df.filter(pl.col("status") == "accepted").height
-        logger.info(f"accepted {n_acc}/{len(df)} factors -> {out}")
+        n_ret = df.filter(pl.col("status") == "retired").height
+        logger.info(f"accepted {n_acc}/{len(df)} factors ({n_ret} retired) -> {out}")
 
 
 def _render_dashboard(df: pl.DataFrame, out_path) -> None:
     registry = load_library()
     rows = []
-    for r in df.sort(pl.col("rankic_10").abs(), descending=True).iter_rows(named=True):
+    for r in df.sort("strength", descending=True).iter_rows(named=True):
         spec = registry.get(r["name"])
-        badge = {"accepted": "✅", "redundant": "♻️", "candidate": "—"}.get(r["status"], "?")
+        badge = {"accepted": "✅", "redundant": "♻️", "candidate": "—",
+                 "retired": "🛑"}.get(r["status"], "?")
+        decay = f"⚠️×{r['consec_fail']}" if r.get("decayed") else "—"
         rows.append(
             f"<tr><td>{badge}</td><td>{r['name']}</td><td>{spec.category if spec else ''}</td>"
             f"<td>{spec.description_zh if spec else ''}</td>"
+            f"<td>{r.get('accepted_horizon') or '—'}</td>"
             f"<td>{r.get('rankic_10') or 0:+.3f}</td><td>{r.get('icir_10') or 0:+.2f}</td>"
-            f"<td>{r.get('rankic_5') or 0:+.3f}</td><td>{r.get('rankic_20') or 0:+.3f}</td>"
+            f"<td>{r.get('rankic_20') or 0:+.3f}</td><td>{r.get('icir_20') or 0:+.2f}</td>"
+            f"<td>{r.get('rankic_10_12m') or 0:+.3f}</td>"
+            f"<td>{r.get('rankic_20_12m') or 0:+.3f}</td>"
+            f"<td>{decay}</td>"
             f"<td>{(r.get('q5_minus_q1_10d') or 0) * 100:+.2f}%</td>"
             f"<td>{r.get('monotonicity') or 0:+.2f}</td>"
-            f"<td>{r.get('autocorr') or 0:.2f}</td><td>{r.get('coverage') or 0:.0%}</td></tr>"
+            f"<td>{r.get('coverage') or 0:.0%}</td></tr>"
         )
     html = f"""<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <title>因子库评估看板</title><style>
-body{{font-family:'Noto Sans SC',sans-serif;max-width:1250px;margin:24px auto;padding:0 12px}}
+body{{font-family:'Noto Sans SC',sans-serif;max-width:1400px;margin:24px auto;padding:0 12px}}
 table{{border-collapse:collapse;width:100%;font-size:13px}}
 th,td{{padding:6px 8px;border-bottom:1px solid #e9ecef;text-align:right}}
 td:nth-child(-n+4),th:nth-child(-n+4){{text-align:left}}
 th{{background:#f8f9fa;position:sticky;top:0}}
 </style></head><body>
 <h1>因子库评估看板</h1>
-<p>评估区间：2018 →（10日超额收益 RankIC）｜ ✅ 已入选 ♻️ 冗余（与更强因子相关>0.7） — 未达标</p>
-<table><thead><tr><th>状态</th><th>因子</th><th>类别</th><th>说明</th><th>RankIC10</th>
-<th>ICIR10</th><th>RankIC5</th><th>RankIC20</th><th>Q5-Q1(10日)</th><th>单调性</th>
-<th>自相关</th><th>覆盖率</th></tr></thead><tbody>{"".join(rows)}</tbody></table>
+<p>评估区间：2018 →（多周期准入：10日或20日 RankIC 达标）｜ ✅ 已入选 ♻️ 冗余（与更强因子相关&gt;0.7）
+🛑 已退役（近1年IC持续衰减） — 未达标｜衰减列 ⚠️×N = 连续 N 次月评未过近1年IC检查</p>
+<table><thead><tr><th>状态</th><th>因子</th><th>类别</th><th>说明</th><th>入选周期</th>
+<th>RankIC10</th><th>ICIR10</th><th>RankIC20</th><th>ICIR20</th>
+<th>IC10近1年</th><th>IC20近1年</th><th>衰减</th>
+<th>Q5-Q1(10日)</th><th>单调性</th><th>覆盖率</th></tr></thead><tbody>{"".join(rows)}</tbody></table>
 </body></html>"""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")

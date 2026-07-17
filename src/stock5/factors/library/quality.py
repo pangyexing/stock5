@@ -45,3 +45,25 @@ def roe_stability(p):
 @register_factor("assets_turn_q", "quality", "总资产周转率（PIT）", lookback=1)
 def assets_turn_q(p):
     return p.pit("assets_turn")
+
+
+@register_factor("roe_yoy_q", "quality", "ROE同比变动（PIT）", lookback=1)
+def roe_yoy_q(p):
+    import numpy as np
+
+    return np.clip(p.pit("roe_yoy"), -100.0, 100.0)
+
+
+@register_factor("gpa_proxy", "quality", "毛利资产收益率（GP/A代理）", lookback=1)
+def gpa_proxy(p):
+    # gross profit / assets ~= gross margin x asset turnover (both in pct-ish units)
+    return p.pit("grossprofit_margin") * p.pit("assets_turn") / 100.0
+
+
+@register_factor("accruals_neg", "quality", "应计盈余质量（(净利-经现)/资产，取负）", lookback=1)
+def accruals_neg(p):
+    import numpy as np
+
+    # (NI - OCF)/assets via fina_indicator ratios only: margin gap x turnover
+    gap = (p.pit("netprofit_margin") - p.pit("ocf_to_or")) * p.pit("assets_turn") / 100.0
+    return -np.clip(gap, -50.0, 50.0)

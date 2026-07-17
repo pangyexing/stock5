@@ -1,4 +1,22 @@
 # LightGBM ranking model — fixed hyperparameters (no per-refit tuning, by design)
+
+# Production features — PINNED. Factors newly accepted by the RankIC gate do NOT
+# enter production until they pass the experiment adoption gate
+# (train --experiment + eval-scores paired test: NW t >= 2 AND >= +0.08pp/10d cap@10).
+# Experiments may set `features: accepted` (dynamic accepted set) or
+# `features_add: [...]` (extend this pin); production requires this explicit list.
+# Screened 2026-07-17 (e7_new_factors): pin + 12 newly-accepted hand-crafted factors
+# (amp_split_20, abn_turn_z, turn_cut_rev_20, ...) — IC diff +0.0030 (NW t +5.6,
+# real information) but cap@10 diff only +0.035pp (t 0.42), top_sep/churn slightly
+# worse -> NOT adopted. Same asymmetry as all 12 prior model-level candidates:
+# mid-book separation improves, top of book doesn't. Revisit if a top-focused
+# second model is ever built.
+features:
+  [amihud_20, bp, bp_hist_z, chip_conc, downside_vol_20, dv_ttm_f, ep_hist_z,
+   ep_ttm, exp_mom_60, intraday_rev_10, ivol_60, ln_amount_20, max_ret_20,
+   mf_net_ratio_20, mf_net_ratio_5, overnight_rev_10, rev_5, sp_ttm, turn_bias,
+   turn_std_20, volofvol_60]
+
 label_horizon: 10            # forward days for the training label (alias of label.horizon)
 refit_every: "1mo"
 train_start: "2018-06-01"

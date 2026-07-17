@@ -52,14 +52,19 @@ tables, mirrored to `data/lake/` parquet by `sync`. Legacy tables (`agent_*`, `t
 - `factors/` — `spec.py` (`@register_factor` registry), `base_panel.py` (`FeaturePanel`
   shared base matrices; `pit()` maps ann_date→next trading day with restatement guard —
   ALL fundamental access goes through it), `ops.py` (NaN-aware matrix operators, shared
-  with future GP mining), `library/` (~80 factors in 13 category modules), `preprocess.py`
+  with future GP mining), `library/` (~100 factors in 13 category modules), `preprocess.py`
   (winsorize→industry+size neutralize→zscore), `labels.py` (fwd returns, T+1-entry
-  lagged), `evaluate.py` (RankIC/quintiles + acceptance gate → q5_factor_meta.status).
+  lagged), `evaluate.py` (RankIC/quintiles + multi-horizon acceptance gate: pass at 10d
+  OR 20d, zoo members grandfathered but retired when trailing-12m IC dies for 2 spaced
+  evals → q5_factor_meta.status ∈ candidate/accepted/redundant/retired).
 - `models/` — walk-forward monthly refits, purged (max(purge_days, horizon+1)) + embargoed
   (5d) validation, fixed LightGBM hyperparameters (do not tune per refit — overfitting
   guard), artifacts in `artifacts/models/<model_id>/`, OOS scores in
   `data/labels/scores.parquet`. `scoring.py` is the single score-composition path
   (seed-ensemble z-mean + epsilon tie-break) shared by train and live — never fork it.
+  Production features are PINNED in `model.yaml features:` — gate-accepted factors do
+  NOT enter the live model until they pass the experiment gate and are added to the pin
+  (`dataset.resolve_features`; experiments may use `features: accepted` or `features_add`).
   Experiments: `train --experiment <name>` merges `configs/experiments/<name>.yaml`
   over `model.yaml`, writes scores + meta sidecar to `data/labels/experiments/`, and
   must never touch q5_model_registry or scores.parquet (live reads both). Judge

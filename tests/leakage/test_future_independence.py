@@ -11,9 +11,19 @@ from stock5.factors.base_panel import FeaturePanel
 from stock5.factors.spec import load_library
 
 CUT = dt.date(2024, 6, 28)
-START = dt.date(2023, 6, 1)
-CHECK_FACTORS = ["mom_60", "rev_5", "turn_20", "ivol_60", "roe_dt_q", "mf_net_ratio_20",
-                 "hk_d20", "winner_d5", "limitup_cnt_20", "holder_num_dchg"]
+# early enough that 500d-lookback factors (rev_sue_8q) have full windows at CUT
+START = dt.date(2022, 3, 1)
+CHECK_FACTORS = [
+    "mom_60", "rev_5", "turn_20", "ivol_60", "roe_dt_q", "mf_net_ratio_20",
+    "hk_d20", "winner_d5", "limitup_cnt_20", "holder_num_dchg",
+    # 2026-07 batch
+    "turn_cut_rev_20", "down_streak", "overnight_cum_20", "vwap_dev_10",
+    "pv_corr_20", "abn_turn_z", "turn_std_ratio_5_60", "amihud_trend_120",
+    "turn_autocorr_20", "ret_skew_20_neg", "iskew_60_neg", "amp_split_20",
+    "mf_lg_consistency_20", "mf_lg_sm_gap_20", "chip_conc_d20", "winner_z_250",
+    "roe_yoy_q", "gpa_proxy", "accruals_neg", "rev_sue_8q", "pead_np_20",
+    "holder_num_accel", "insider_buy_dip_30",
+]
 
 
 @pytest.fixture(scope="module")

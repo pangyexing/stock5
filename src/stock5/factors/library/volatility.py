@@ -37,3 +37,21 @@ def parkinson_20(p):
 @register_factor("volofvol_60", "volatility", "波动率的波动率（取负）", lookback=65)
 def volofvol_60(p):
     return -ops.ts_std(ops.ts_std(p.matrix("ret_1"), 20), 40)
+
+
+@register_factor("ret_skew_20_neg", "volatility", "20日收益偏度（彩票偏好，取负）", lookback=25)
+def ret_skew_20_neg(p):
+    return -ops.ts_skew(p.matrix("ret_1"), 20)
+
+
+@register_factor("iskew_60_neg", "volatility", "60日特质收益偏度（取负）", lookback=125)
+def iskew_60_neg(p):
+    resid = ops.rolling_resid(p.matrix("ret_1"), p.bench_ret("000300.SH"), 60)
+    return -ops.ts_skew(resid, 60)
+
+
+@register_factor("amp_split_20", "volatility", "高低价日振幅差（取负）", lookback=25)
+def amp_split_20(p):
+    # amplitude concentrated on high-price days = distribution-at-the-top pattern
+    amp = ops.div_protected(p.matrix("high") - p.matrix("low"), p.matrix("pre_close"))
+    return -ops.ts_split_diff(amp, p.matrix("close_hfq"), 20, agg="mean")

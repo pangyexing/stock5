@@ -26,6 +26,7 @@ from stock5.models.dataset import (
     accepted_factors,
     build_dataset,
     cfg_label_spec,
+    resolve_features,
     slice_split,
     walk_forward_splits,
 )
@@ -151,9 +152,22 @@ def walk_forward_train(
     if is_ranker and weights_cfg.get("kind", "none") != "none":
         raise ValueError("sample weights are not supported with ranking objectives")
 
-    features = factor_names or accepted_factors()
+    features = factor_names or resolve_features(cfg, production=register)
     if not features:
         raise RuntimeError("no accepted factors — run `stock5 eval-factor --all` first")
+    if register:
+        # pin vs zoo drift is informational: the pin is the production truth
+        acc = set(accepted_factors())
+        unpinned = sorted(acc - set(features))
+        unaccepted = sorted(set(features) - acc)
+        if unpinned:
+            logger.warning(
+                f"accepted but not pinned (run the experiment gate to adopt): {unpinned}"
+            )
+        if unaccepted:
+            logger.warning(
+                f"pinned but not currently accepted (check dashboard decay): {unaccepted}"
+            )
     df = build_dataset(features, horizon=horizon, label_spec=label_spec)
     if is_ranker:
         df = df.sort("trade_date")  # group arrays need date-contiguous rows

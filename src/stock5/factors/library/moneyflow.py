@@ -42,3 +42,17 @@ def mf_accel(p):
 @register_factor("mf_ret_corr_10", "moneyflow", "净流入与收益相关性（拥挤度，取负）", lookback=15)
 def mf_ret_corr_10(p):
     return -ops.ts_corr(p.matrix("net_mf_amount"), p.matrix("ret_1"), 10)
+
+
+@register_factor("mf_lg_consistency_20", "moneyflow", "20日大单净流入一致性（有向/总量）", lookback=25)
+def mf_lg_consistency_20(p):
+    import numpy as np
+
+    lg = p.matrix("mf_lg_net")
+    return ops.div_protected(ops.ts_sum(lg, 20), ops.ts_sum(np.abs(lg), 20))
+
+
+@register_factor("mf_lg_sm_gap_20", "moneyflow", "主力-散户资金分歧（20日）", lookback=25)
+def mf_lg_sm_gap_20(p):
+    gap = p.matrix("mf_lg_net") - p.matrix("mf_sm_net")
+    return ops.div_protected(ops.ts_sum(gap, 20), ops.ts_sum(p.matrix("amount"), 20))

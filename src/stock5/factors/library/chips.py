@@ -37,3 +37,17 @@ def close_vs_avgcost(p):
 @register_factor("his_high_gap", "chips", "价格相对历史最高", lookback=1, min_start=MS)
 def his_high_gap(p):
     return ops.div_protected(p.matrix("close"), p.matrix("his_high")) - 1.0
+
+
+@register_factor("chip_conc_d20", "chips", "筹码集中度20日变化", lookback=25, min_start=MS)
+def chip_conc_d20(p):
+    width = p.matrix("cost_85pct") - p.matrix("cost_15pct")
+    conc = -ops.div_protected(width, p.matrix("cost_50pct"))
+    return ops.ts_delta(conc, 20)
+
+
+@register_factor("winner_z_250", "chips", "获利盘相对自身1年Z（取负）", lookback=255, min_start=MS)
+def winner_z_250(p):
+    wr = p.matrix("winner_rate")
+    z = ops.div_protected(wr - ops.ts_mean(wr, 250), ops.ts_std(wr, 250))
+    return -z

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import polars as pl
 from loguru import logger
 
-from stock5.config import load_yaml
+from stock5.config import get_base_config, load_yaml
 from stock5.factors.compute import load_factor
 from stock5.factors.labels import load_labels
 from stock5.utils import db
@@ -17,6 +17,50 @@ from stock5.utils import db
 def accepted_factors() -> list[str]:
     rows = db.fetch_all("SELECT name FROM q5_factor_meta WHERE status = 'accepted' ORDER BY name")
     return [r[0] for r in rows]
+
+
+def resolve_features(cfg: dict, *, production: bool) -> list[str]:
+    """Feature list from a model config.
+
+    `features:` list  -> pinned as-is (the production contract: gate-accepted
+                         factors do NOT flow into the live model until adopted
+                         through the experiment gate and added here);
+    `features: accepted` -> dynamic accepted_factors() — experiments only;
+    absent            -> accepted_factors(), allowed only for experiments (loud
+                         warning); production without a pin raises.
+    `features_add:` list -> appended to the resolved base, order-preserving dedup.
+    Every resolved name must have a std factor parquet.
+    """
+    from loguru import logger
+
+    base = cfg.get("features")
+    if isinstance(base, str):
+        if base != "accepted":
+            raise ValueError(f"unknown features sentinel: {base!r}")
+        if production:
+            raise RuntimeError(
+                "production training requires a pinned features list in configs/model.yaml"
+            )
+        names = accepted_factors()
+    elif base is None:
+        if production:
+            raise RuntimeError(
+                "production training requires a pinned features list in configs/model.yaml"
+            )
+        logger.warning("no `features` in config — falling back to dynamic accepted set")
+        names = accepted_factors()
+    else:
+        names = list(base)
+
+    for extra in cfg.get("features_add") or []:
+        if extra not in names:
+            names.append(extra)
+
+    std_dir = get_base_config().paths.factors / "std"
+    missing = [n for n in names if not (std_dir / f"{n}.parquet").exists()]
+    if missing:
+        raise RuntimeError(f"features without computed std parquet: {missing}")
+    return names
 
 
 def cfg_label_spec(cfg: dict) -> dict:

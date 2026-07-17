@@ -118,6 +118,55 @@ def ts_argmax_age(x: np.ndarray, w: int) -> np.ndarray:
     return _pad(vals, w)
 
 
+def ts_skew(x: np.ndarray, w: int) -> np.ndarray:
+    """Rolling skewness (third standardized central moment), NaN-aware."""
+    win = _win(x, w)
+    with np.errstate(all="ignore"):
+        counts = np.sum(~np.isnan(win), axis=2)
+        mu = np.nanmean(win, axis=2, keepdims=True)
+        dev = win - mu
+        m2 = np.nanmean(dev**2, axis=2)
+        m3 = np.nanmean(dev**3, axis=2)
+        vals = m3 / (m2**1.5 + EPS)
+    return _pad(_nan_guard(vals, counts, w), w)
+
+
+def ts_split_diff(
+    x: np.ndarray, by: np.ndarray, w: int, agg: str = "sum", chunk: int = 256
+) -> np.ndarray:
+    """Within each trailing window, rank days by `by` and return
+    agg(x | top-half days) - agg(x | bottom-half days). Days where x or by is
+    NaN are dropped; with an odd number of valid days the middle day is unused.
+    Column-chunked: a full-panel argsort would allocate multi-GB temporaries."""
+    if agg not in ("sum", "mean"):
+        raise ValueError(f"unknown agg: {agg!r}")
+    n, m = x.shape
+    out = np.full((n, m), np.nan)
+    both = ~np.isnan(x) & ~np.isnan(by)
+    xm = np.where(both, x, np.nan)
+    bm = np.where(both, by, np.nan)
+    pos = np.arange(w)[None, None, :]
+    for c0 in range(0, m, chunk):
+        c1 = min(c0 + chunk, m)
+        wx = _win(xm[:, c0:c1], w)
+        wb = _win(bm[:, c0:c1], w)
+        counts = np.sum(~np.isnan(wb), axis=2)
+        k = counts // 2
+        order = np.argsort(np.where(np.isnan(wb), np.inf, wb), axis=2)
+        xs = np.take_along_axis(wx, order, axis=2)  # x sorted by `by` asc, NaN days last
+        low = pos < k[..., None]
+        high = (pos >= (counts - k)[..., None]) & (pos < counts[..., None])
+        with np.errstate(all="ignore"):
+            lo = np.nansum(np.where(low, xs, 0.0), axis=2)
+            hi = np.nansum(np.where(high, xs, 0.0), axis=2)
+            vals = hi - lo
+            if agg == "mean":
+                vals = vals / np.maximum(k, 1)
+        vals = np.where(k >= 1, vals, np.nan)
+        out[w - 1:, c0:c1] = _nan_guard(vals, counts, w)
+    return out
+
+
 def ts_corr(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
     """Rolling Pearson correlation between two matrices."""
     both = ~np.isnan(x) & ~np.isnan(y)
@@ -195,8 +244,12 @@ def rolling_beta(ret: np.ndarray, bench_ret: np.ndarray, w: int) -> np.ndarray:
     return _pad(_nan_guard(vals, counts, w), w)
 
 
+def rolling_resid(ret: np.ndarray, bench_ret: np.ndarray, w: int) -> np.ndarray:
+    """Residual return vs the single-factor market model (rolling beta)."""
+    beta = rolling_beta(ret, bench_ret, w)
+    return ret - beta * bench_ret[:, None]
+
+
 def rolling_resid_vol(ret: np.ndarray, bench_ret: np.ndarray, w: int) -> np.ndarray:
     """Idiosyncratic volatility: std of residual from single-factor market model."""
-    beta = rolling_beta(ret, bench_ret, w)
-    resid = ret - beta * bench_ret[:, None]
-    return ts_std(resid, w)
+    return ts_std(rolling_resid(ret, bench_ret, w), w)

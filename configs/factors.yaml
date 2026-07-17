@@ -2,8 +2,24 @@
 factor_start: "2018-01-01"
 
 # acceptance gate into the accepted zoo (feeds the ML model)
+# A factor enters if ANY horizon clears its bar (plus coverage), then must
+# survive the redundancy pass. The 20d bar is deliberately higher than 10d:
+# IC scales ~sqrt(h) for a persistence-flat signal (0.02*sqrt(2) ~= 0.03), and
+# overlapping 20d windows halve independent observations per year (12 vs 24),
+# so matching the 10d annualized ICIR (0.30*sqrt(24) ~= 1.47) needs a raw
+# ICIR of 1.47/sqrt(12) ~= 0.45.
 gate:
-  min_abs_rankic_10: 0.02
-  min_icir_10: 0.30
-  max_corr_vs_zoo: 0.70
   min_coverage: 0.50        # share of universe covered on an average date
+  max_corr_vs_zoo: 0.70
+  horizons:
+    10: {min_abs_rankic: 0.02, min_icir: 0.30}
+    20: {min_abs_rankic: 0.03, min_icir: 0.45}
+  # Exit rule for factors already in the zoo (accepted/redundant): they are
+  # grandfathered past the full-sample entry gate but retire when their
+  # trailing-12m |RankIC| stays below ic_frac * min_abs_rankic on every
+  # accepted horizon for consec_evals consecutive (spaced) monthly evals.
+  retire:
+    trailing_days: 365          # trailing window, calendar days
+    ic_frac: 0.50
+    consec_evals: 2
+    min_days_between_evals: 20  # guard so ad-hoc re-runs don't double-count

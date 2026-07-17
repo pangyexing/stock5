@@ -1,0 +1,9 @@
+# E7: baseline pinned 21 + the 12 factors newly accepted under the multi-horizon
+# gate (2026-07 hand-crafted batch; all from the winning liquidity/reversal/
+# volatility styles — no fundamental candidate cleared even the 20d bar).
+# Adoption gate: paired cap@10 diff at 10d vs production scores, NW t >= 2 AND
+# >= +0.08pp, without degrading top_sep / by-year win rate / churn / RankIC.
+features_add:
+  [abn_turn_z, amihud_trend_120, amp_split_20, down_streak, iskew_60_neg,
+   overnight_cum_20, pv_corr_20, ret_skew_20_neg, turn_autocorr_20,
+   turn_cut_rev_20, turn_std_ratio_5_60, vwap_dev_10]

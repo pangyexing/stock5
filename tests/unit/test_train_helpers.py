@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 from scipy import stats
 
-from stock5.models import scoring, train
+from stock5.models import dataset, scoring, train
 from stock5.models.score_eval import nw_tstat
 
 
@@ -90,6 +90,65 @@ class TestMergeCfg:
         from stock5.config import load_yaml
 
         assert train._merge_cfg(None) == load_yaml("model")
+
+
+class _StubPaths:
+    def __init__(self, root):
+        self.factors = root
+
+
+class _StubBase:
+    def __init__(self, root):
+        self.paths = _StubPaths(root)
+
+
+@pytest.fixture
+def std_dir(tmp_path, monkeypatch):
+    d = tmp_path / "std"
+    d.mkdir()
+    monkeypatch.setattr(dataset, "get_base_config", lambda: _StubBase(tmp_path))
+    return d
+
+
+def _touch(std_dir, *names):
+    for n in names:
+        (std_dir / f"{n}.parquet").touch()
+
+
+class TestResolveFeatures:
+    def test_pinned_list_passthrough(self, std_dir):
+        _touch(std_dir, "a", "b")
+        assert dataset.resolve_features({"features": ["a", "b"]}, production=True) == ["a", "b"]
+
+    def test_features_add_dedup_preserves_order(self, std_dir):
+        _touch(std_dir, "a", "b", "c")
+        cfg = {"features": ["a", "b"], "features_add": ["b", "c"]}
+        assert dataset.resolve_features(cfg, production=False) == ["a", "b", "c"]
+
+    def test_accepted_sentinel_experiments_only(self, std_dir, monkeypatch):
+        _touch(std_dir, "x")
+        monkeypatch.setattr(dataset, "accepted_factors", lambda: ["x"])
+        assert dataset.resolve_features({"features": "accepted"}, production=False) == ["x"]
+        with pytest.raises(RuntimeError, match="pinned features"):
+            dataset.resolve_features({"features": "accepted"}, production=True)
+
+    def test_production_without_pin_raises(self, std_dir):
+        with pytest.raises(RuntimeError, match="pinned features"):
+            dataset.resolve_features({}, production=True)
+
+    def test_absent_features_falls_back_for_experiments(self, std_dir, monkeypatch):
+        _touch(std_dir, "x")
+        monkeypatch.setattr(dataset, "accepted_factors", lambda: ["x"])
+        assert dataset.resolve_features({}, production=False) == ["x"]
+
+    def test_missing_parquet_raises_with_names(self, std_dir):
+        _touch(std_dir, "a")
+        with pytest.raises(RuntimeError, match="zz"):
+            dataset.resolve_features({"features": ["a", "zz"]}, production=False)
+
+    def test_unknown_sentinel_raises(self, std_dir):
+        with pytest.raises(ValueError):
+            dataset.resolve_features({"features": "all"}, production=False)
 
 
 class StubBooster:

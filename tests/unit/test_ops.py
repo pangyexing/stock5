@@ -58,6 +58,63 @@ class TestTimeSeries:
         assert a[2, 0] == 0.0  # max (3) is today
 
 
+class TestSkew:
+    def test_symmetric_is_zero(self):
+        x = np.array([[1.0], [2.0], [3.0]])
+        assert ops.ts_skew(x, 3)[2, 0] == pytest.approx(0.0, abs=1e-9)
+
+    def test_right_tail_positive(self):
+        x = np.array([[1.0], [1.0], [1.0], [10.0]])
+        assert ops.ts_skew(x, 4)[3, 0] > 0
+
+    def test_nan_skipped(self):
+        x = np.array([[1.0], [np.nan], [2.0], [3.0], [4.0]])
+        # window (nan,2,3,4): 3 of 4 valid >= min_count(4)=2 -> symmetric -> 0
+        assert ops.ts_skew(x, 4)[4, 0] == pytest.approx(0.0, abs=1e-9)
+
+    def test_window_not_full_is_nan(self):
+        x = np.array([[1.0], [2.0], [3.0]])
+        assert np.isnan(ops.ts_skew(x, 3)[1, 0])
+
+
+class TestSplitDiff:
+    # x = day returns, by = day turnover; window = all 4 days
+    X4 = np.array([[1.0], [2.0], [3.0], [4.0]])
+    BY = np.array([[10.0], [40.0], [20.0], [30.0]])
+
+    def test_sum_hand_computed(self):
+        # by-order asc: d0(10), d2(20), d3(30), d1(40); halves k=2
+        # low = x[d0]+x[d2] = 1+3 = 4; high = x[d3]+x[d1] = 4+2 = 6
+        d = ops.ts_split_diff(self.X4, self.BY, 4, agg="sum")
+        assert d[3, 0] == pytest.approx(2.0)
+
+    def test_mean_hand_computed(self):
+        d = ops.ts_split_diff(self.X4, self.BY, 4, agg="mean")
+        assert d[3, 0] == pytest.approx(1.0)  # 6/2 - 4/2
+
+    def test_nan_day_dropped_and_middle_unused(self):
+        # d2 invalid -> valid d0(10), d3(30), d1(40); k=1: low={d0}, high={d1}
+        x = np.array([[1.0], [2.0], [np.nan], [4.0]])
+        d = ops.ts_split_diff(x, self.BY, 4, agg="sum")
+        assert d[3, 0] == pytest.approx(1.0)  # 2 - 1
+
+    def test_too_few_valid_days_is_nan(self):
+        x = np.array([[1.0], [np.nan], [np.nan], [np.nan]])
+        assert np.isnan(ops.ts_split_diff(x, self.BY, 4)[3, 0])
+
+    def test_chunking_matches_unchunked(self):
+        rng = np.random.default_rng(3)
+        x = rng.normal(size=(60, 7))
+        by = rng.normal(size=(60, 7))
+        a = ops.ts_split_diff(x, by, 10, chunk=2)
+        b = ops.ts_split_diff(x, by, 10, chunk=100)
+        assert np.allclose(a, b, equal_nan=True)
+
+    def test_unknown_agg_raises(self):
+        with pytest.raises(ValueError):
+            ops.ts_split_diff(self.X4, self.BY, 4, agg="median")
+
+
 class TestCrossSection:
     def test_rank_cs(self):
         x = np.array([[3.0, 1.0, 2.0, np.nan]])

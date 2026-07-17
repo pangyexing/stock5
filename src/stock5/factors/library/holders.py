@@ -60,6 +60,33 @@ def pledge_ratio_neg(p):
     return -p.pit("pledge_ratio", table="pledge_stat", ann_col="end_date", lag_days=5)
 
 
+@register_factor("holder_num_accel", "holders", "股东户数变化加速度", lookback=135)
+def holder_num_accel(p):
+    m = p.pit("holder_num", table="stk_holdernumber")
+    d = -ops.ts_pct(m, 65)          # concentration speed (fewer holders = better)
+    return ops.ts_delta(d, 65)      # is the concentration accelerating?
+
+
+@register_factor("insider_buy_dip_30", "holders", "重要股东逢低增持", lookback=65)
+def insider_buy_dip_30(p):
+    from stock5.data.sync import scan_table
+
+    ht = (
+        scan_table("stk_holdertrade")
+        .filter(pl.col("ann_date").is_not_null(), pl.col("in_de") == "IN")
+        .group_by("ann_date", "ts_code")
+        .agg(pl.col("change_vol").sum())
+        .collect()
+    )
+    m = p._pivot(ht.select("ann_date", "ts_code", "change_vol"), "change_vol",
+                 date_col="ann_date")
+    m = fill_zero_where_traded(p, ops.ts_delay(m, 1))
+    buy = ops.div_protected(ops.ts_sum(m, 30), p.matrix("free_share") * 1e4)
+    buy = np.clip(buy, 0.0, 0.2)
+    # buying near the 60d price low is the informative variant
+    return buy * (1.0 - ops.ts_rank(p.matrix("close_hfq"), 60))
+
+
 @register_factor("top10_float_conc", "holders", "前十大流通股东持股比例变动", lookback=70)
 def top10_float_conc(p):
     from stock5.data.sync import scan_table
