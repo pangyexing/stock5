@@ -26,6 +26,7 @@ from stock5.models.dataset import (
     accepted_factors,
     build_dataset,
     cfg_label_spec,
+    cfg_state_spec,
     resolve_features,
     slice_split,
     walk_forward_splits,
@@ -155,6 +156,15 @@ def walk_forward_train(
     features = factor_names or resolve_features(cfg, production=register)
     if not features:
         raise RuntimeError("no accepted factors — run `stock5 eval-factor --all` first")
+    state_spec = cfg_state_spec(cfg)
+    state_cols = state_spec["features"] + [
+        f"{f}_x_{s}" for f, s in state_spec["interactions"]
+    ]
+    if register and state_cols:
+        # the live scoring path builds X from factor parquets only — a registered
+        # model expecting state columns would break daily scoring
+        raise RuntimeError("state features are experiment-only (live scoring unsupported)")
+    feat_cols = features + state_cols
     if register:
         # pin vs zoo drift is informational: the pin is the production truth
         acc = set(accepted_factors())
@@ -168,13 +178,14 @@ def walk_forward_train(
             logger.warning(
                 f"pinned but not currently accepted (check dashboard decay): {unaccepted}"
             )
-    df = build_dataset(features, horizon=horizon, label_spec=label_spec)
+    df = build_dataset(features, horizon=horizon, label_spec=label_spec, state_spec=state_spec)
     if is_ranker:
         df = df.sort("trade_date")  # group arrays need date-contiguous rows
     all_dates = sorted(df["trade_date"].unique().to_list())
     splits = walk_forward_splits(all_dates, cfg=cfg)
     logger.info(
-        f"walk-forward: {len(splits)} refits, {len(features)} features, "
+        f"walk-forward: {len(splits)} refits, {len(feat_cols)} features"
+        f"{f' (incl. {len(state_cols)} state)' if state_cols else ''}, "
         f"objective={objective}, label={label_spec['kind']}@{horizon}d, seeds={seeds}"
     )
 
@@ -185,8 +196,8 @@ def walk_forward_train(
         train, val = train.drop_nulls("y"), val.drop_nulls("y")  # unlabeled rows score-only
         if train.is_empty() or val.is_empty():
             continue
-        X_tr = train.select(features).to_numpy()
-        X_va = val.select(features).to_numpy()
+        X_tr = train.select(feat_cols).to_numpy()
+        X_va = val.select(feat_cols).to_numpy()
         y_tr_rank = train["y"].to_numpy()
         y_va_rank = val["y"].to_numpy()
         val_dates = val["trade_date"].to_numpy()
@@ -212,9 +223,9 @@ def walk_forward_train(
             p = {**params, "seed": seed}
             booster = lgb.train(
                 p,
-                lgb.Dataset(X_tr, y_tr, feature_name=features, weight=w_tr, group=grp_tr),
+                lgb.Dataset(X_tr, y_tr, feature_name=feat_cols, weight=w_tr, group=grp_tr),
                 num_boost_round=n_estimators,
-                valid_sets=[lgb.Dataset(X_va, y_va, feature_name=features, group=grp_va)],
+                valid_sets=[lgb.Dataset(X_va, y_va, feature_name=feat_cols, group=grp_va)],
                 callbacks=[lgb.early_stopping(early, first_metric_only=True, verbose=False)],
                 feval=feval,
             )
@@ -225,7 +236,7 @@ def walk_forward_train(
                 )
                 booster = lgb.train(
                     p,
-                    lgb.Dataset(X_tr, y_tr, feature_name=features, weight=w_tr, group=grp_tr),
+                    lgb.Dataset(X_tr, y_tr, feature_name=feat_cols, weight=w_tr, group=grp_tr),
                     num_boost_round=FALLBACK_ROUNDS,
                 )
                 booster.best_iteration = FALLBACK_ROUNDS
@@ -245,7 +256,7 @@ def walk_forward_train(
             "n_train": len(train),
         }
         if not oos.is_empty():
-            X_oos = oos.select(features).to_numpy()
+            X_oos = oos.select(feat_cols).to_numpy()
             pred = compose_scores(
                 seed_boosters, X_oos, dates=oos["trade_date"].to_numpy(),
                 prev_boosters=recent_boosters[-2] if len(recent_boosters) >= 2 else None,
@@ -285,7 +296,7 @@ def walk_forward_train(
         # experiments skip the registry — persist reproducibility metadata alongside
         meta = {
             "config": cfg, "config_hash": config_hash(cfg), "git_sha": _git_sha(),
-            "features": features, "rows": len(scores), "oos_rank_ic": oos_ic_overall,
+            "features": feat_cols, "rows": len(scores), "oos_rank_ic": oos_ic_overall,
         }
         path.with_suffix(".meta.json").write_text(
             json.dumps(meta, indent=2, ensure_ascii=False, default=str)

@@ -1,0 +1,10 @@
+# E8a (roadmap 2b): date-level market-state features only — the tree must find
+# the interactions itself. A date-level feature has no cross-sectional variation,
+# so any value comes from splits combining it with stock features.
+# States are trailing/PIT-safe percentiles (models/state_features.py); st_regime
+# is the composite regime score (PIT since the limitup trailing-pct fix).
+# 2a evidence: quality IC concentrates in HIGH-liquidity states; mom_120_20
+# reverts only in broad markets; reversal is regime-robust.
+# Adoption gate: paired cap@10 diff vs production scores, NW t >= 2 AND
+# >= +0.08pp/10d, with per-regime slices not degrading.
+state_features: [st_regime, st_liq, st_breadth]

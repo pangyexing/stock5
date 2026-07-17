@@ -34,6 +34,18 @@ def regime_path():
     return get_base_config().paths.labels / "regime.parquet"
 
 
+def _trailing_pct(x: np.ndarray, window: int = 250) -> np.ndarray:
+    """Percentile of each value within its trailing `window` observations.
+    PIT-safe by construction — the value at t sees data <= t only."""
+    out = np.full(len(x), np.nan)
+    for i in range(len(x)):
+        w = x[max(0, i - window):i + 1]
+        w = w[~np.isnan(w)]
+        if w.size:
+            out[i] = (w < x[i]).mean()
+    return out
+
+
 def _index_frame(code: str) -> pl.DataFrame:
     return (
         scan_table("index_daily")
@@ -99,31 +111,22 @@ def compute_regime(start: dt.date | None = None, end: dt.date | None = None) -> 
         .sort("trade_date")
         .collect()
         .with_columns(n_up5=pl.col("n_up").rolling_mean(5))
-        .with_columns(
-            up_pct=(pl.col("n_up5").rank() / pl.len()),
-        )
-        .with_columns(limitup=(pl.col("up_pct") * (1 - pl.col("broken_ratio").fill_null(0.3)))
-                      .clip(0, 1))
-        .select("trade_date", "limitup")
     )
+    ll = ll.with_columns(
+        up_pct=pl.Series(_trailing_pct(ll["n_up5"].to_numpy()))
+    ).with_columns(
+        limitup=(pl.col("up_pct") * (1 - pl.col("broken_ratio").fill_null(0.3))).clip(0, 1)
+    ).select("trade_date", "limitup")
 
-    # --- volatility (inverted percentile) ---
+    # --- volatility (inverted trailing percentile) ---
     vol = _index_frame("000300.SH").with_columns(
         ret=pl.col("close").pct_change()
     ).with_columns(
         rv=pl.col("ret").rolling_std(20)
     ).drop_nulls("rv")
     vol = vol.with_columns(
-        vol_pct=pl.col("rv").rank().over(pl.lit(1)) / pl.len()  # full-sample percentile approx
-    )
-    # use rolling 250d percentile instead for stationarity
-    rv = vol["rv"].to_numpy()
-    pct = np.full(len(rv), np.nan)
-    for i in range(len(rv)):
-        lo = max(0, i - 250)
-        window = rv[lo:i + 1]
-        pct[i] = (window < rv[i]).mean()
-    vol = vol.with_columns(pl.Series("vol_pct", pct)).with_columns(
+        vol_pct=pl.Series(_trailing_pct(vol["rv"].to_numpy()))
+    ).with_columns(
         volatility=1.0 - pl.col("vol_pct")
     ).select("trade_date", "volatility")
 

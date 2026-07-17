@@ -1,0 +1,17 @@
+# E8b (roadmap 2b): explicit factor x state interaction columns encoding the 2a
+# findings directly (interaction = std_factor * (state - 0.5), centered so the
+# sign says "helps when the state is high, opposite when low"):
+#   quality (roe_dt_q/gpa_proxy/roic_q) x liquidity — IC ~0 in low-liq,
+#     +0.03~0.04 in high-liq (diff t 2.1-2.7)
+#   accruals_neg x liquidity — sign FLIPS (negative IC in high-liq, t ~ -2.9)
+#   mom_120_20 x breadth — reverts only in broad markets (t -3.3)
+# Base factors are added too so the gate measures the interaction's increment
+# over the level effect. Same adoption gate as e8a.
+features_add: [roe_dt_q, gpa_proxy, roic_q, accruals_neg, mom_120_20]
+state_features: [st_liq, st_breadth]
+state_interactions:
+  - [roe_dt_q, st_liq]
+  - [gpa_proxy, st_liq]
+  - [roic_q, st_liq]
+  - [accruals_neg, st_liq]
+  - [mom_120_20, st_breadth]

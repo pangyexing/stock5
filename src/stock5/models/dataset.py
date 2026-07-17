@@ -72,10 +72,60 @@ def cfg_label_spec(cfg: dict) -> dict:
     return spec
 
 
+def cfg_state_spec(cfg: dict) -> dict:
+    """Normalized market-state spec from a model config (experiments only).
+
+    `state_features:` — date-level columns to join (see state_features.py);
+    `state_interactions:` — [factor, state] pairs -> explicit product columns
+    `{factor}_x_{state}` = std_factor * (state - 0.5); centered so the sign
+    encodes "helps when the state is high, opposite when low" (matches the 2a
+    sign-flip evidence). States used by interactions are auto-included.
+    """
+    from stock5.models.state_features import STATE_FEATURES
+
+    feats = list(cfg.get("state_features") or [])
+    inter = [tuple(p) for p in (cfg.get("state_interactions") or [])]
+    for _, state in inter:
+        if state not in feats:
+            feats.append(state)
+    unknown = [s for s in feats if s not in STATE_FEATURES]
+    if unknown:
+        raise ValueError(f"unknown state features: {unknown} (known: {list(STATE_FEATURES)})")
+    return {"features": feats, "interactions": inter}
+
+
+def apply_state_features(
+    df: pl.DataFrame, states: pl.DataFrame, spec: dict
+) -> tuple[pl.DataFrame, list[str]]:
+    """Join date-level state columns and build interaction columns.
+    -> (augmented frame, names of added feature columns)."""
+    feats: list[str] = spec.get("features") or []
+    inter: list[tuple[str, str]] = spec.get("interactions") or []
+    if not feats:
+        return df, []
+    df = df.join(states.select("trade_date", *feats), on="trade_date", how="left")
+    added = list(feats)
+    for fac, state in inter:
+        if fac not in df.columns:
+            raise ValueError(f"interaction base factor {fac!r} not in the feature frame")
+        col = f"{fac}_x_{state}"
+        df = df.with_columns(
+            (pl.col(fac) * (pl.col(state) - 0.5)).cast(pl.Float32).alias(col)
+        )
+        added.append(col)
+    return df, added
+
+
 def build_dataset(
-    factor_names: list[str], horizon: int = 10, label_spec: dict | None = None
+    factor_names: list[str],
+    horizon: int = 10,
+    label_spec: dict | None = None,
+    state_spec: dict | None = None,
 ) -> pl.DataFrame:
     """Wide frame: trade_date, ts_code, y (rank-transformed excess fwd return), factors...
+
+    state_spec (from cfg_state_spec, experiments only) additionally joins
+    date-level market-state columns and factor x state interaction columns.
 
     label_spec["kind"] selects the pre-rank transform of the excess return:
       rank            — rank the raw excess (default, v1 behavior)
@@ -92,6 +142,11 @@ def build_dataset(
     for name in factor_names:
         fac = load_factor(name, std=True).rename({"value": name})
         df = df.join(fac, on=["trade_date", "ts_code"], how="left")
+    if state_spec and state_spec.get("features"):
+        from stock5.models.state_features import market_state_features
+
+        df, added = apply_state_features(df, market_state_features(), state_spec)
+        logger.info(f"state features: joined {added}")
     # Unrealized forward returns are stored as NaN — normalize to null so y is
     # null there (rank skips nulls). Rows are KEPT: recent unlabeled dates still
     # need model scores; training slices drop null-y rows explicitly.

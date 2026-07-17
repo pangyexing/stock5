@@ -150,3 +150,48 @@ class TestHorizonAndPurge:
         for s in dataset.walk_forward_splits(dates, cfg=cfg):
             gap = [x for x in dates if s.train_end < x < s.refit_date]
             assert len(gap) == 11, "default config must keep the v1 purge exactly"
+
+
+class TestStateFeatures:
+    """cfg_state_spec normalization + apply_state_features join/interaction math
+    (pure functions — no lake access)."""
+
+    def test_spec_auto_includes_interaction_states(self):
+        spec = dataset.cfg_state_spec(
+            {"state_interactions": [["f1", "st_liq"]], "state_features": ["st_regime"]}
+        )
+        assert spec["features"] == ["st_regime", "st_liq"]
+        assert spec["interactions"] == [("f1", "st_liq")]
+
+    def test_spec_rejects_unknown_state(self):
+        with pytest.raises(ValueError, match="unknown state features"):
+            dataset.cfg_state_spec({"state_features": ["st_bogus"]})
+
+    def test_empty_spec_is_noop(self):
+        df = pl.DataFrame({"trade_date": [D1], "ts_code": ["x"], "f1": [1.0]})
+        out, added = dataset.apply_state_features(df, pl.DataFrame(), {"features": []})
+        assert added == [] and out.equals(df)
+
+    def test_join_and_centered_interaction(self):
+        df = pl.DataFrame(
+            {"trade_date": [D1, D1, D2, D2], "ts_code": ["a", "b", "a", "b"],
+             "f1": [2.0, -2.0, 2.0, -2.0]}
+        )
+        states = pl.DataFrame({"trade_date": [D1, D2], "st_liq": [1.0, 0.0]})
+        spec = {"features": ["st_liq"], "interactions": [("f1", "st_liq")]}
+        out, added = dataset.apply_state_features(df, states, spec)
+        assert added == ["st_liq", "f1_x_st_liq"]
+        got = {(r["trade_date"], r["ts_code"]): r["f1_x_st_liq"] for r in out.to_dicts()}
+        # centered: high state (1.0) -> +0.5 * factor; low state (0.0) -> -0.5 * factor
+        assert got[(D1, "a")] == pytest.approx(1.0)
+        assert got[(D1, "b")] == pytest.approx(-1.0)
+        assert got[(D2, "a")] == pytest.approx(-1.0)
+        assert got[(D2, "b")] == pytest.approx(1.0)
+
+    def test_interaction_requires_base_factor(self):
+        df = pl.DataFrame({"trade_date": [D1], "ts_code": ["a"], "f1": [1.0]})
+        states = pl.DataFrame({"trade_date": [D1], "st_liq": [0.5]})
+        with pytest.raises(ValueError, match="not in the feature frame"):
+            dataset.apply_state_features(
+                df, states, {"features": ["st_liq"], "interactions": [("f9", "st_liq")]}
+            )
